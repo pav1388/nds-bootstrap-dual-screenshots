@@ -30,6 +30,7 @@
 #include "conf_sd.h"
 #include "nitrofs.h"
 #include "igm_text.h"
+#include "screenshot.h"
 #include "locations.h"
 #include "version.h"
 
@@ -578,6 +579,83 @@ static void load_conf(configuration* conf, const char* fn) {
 	// SDK5 (TWL) Donor NDS path
 	conf->cleanDonorPath = strdup(config_file.fetch(romTid, "DONOR_NDS_PATH").c_str());
 }*/
+
+// Check screenshots.tar and count the screenshots in it. As the file is created empty, every
+// entry is either all zeros or a complete tar entry, and entries are filled in order.
+static bool verifyScreenshotTar(const char* path, u8* count) {
+	if (getFileSize(path) != SCREENSHOT_TAR_SIZE) return false;
+
+	FILE *file = fopen(path, "rb");
+	if (!file) return false;
+
+	bool ok = true;
+	int used = 0;
+	u8 entry[SCREENSHOT_TAR_HEADER_SIZE + 2]; // Tar header and the start of the BMP
+	for (int i = 0; i < 50 && ok; i++) {
+		if (fseek(file, i * SCREENSHOT_ENTRY, SEEK_SET) != 0 || fread(entry, 1, sizeof(entry), file) != sizeof(entry)) {
+			ok = false;
+			break;
+		}
+
+		bool empty = true;
+		for (unsigned int x = 0; x < sizeof(entry); x++) {
+			if (entry[x] != 0) {
+				empty = false;
+				break;
+			}
+		}
+		if (empty) continue;
+
+		// An entry after an empty one means the file was written in another layout
+		char name[17];
+		snprintf(name, sizeof(name), "screenshot%02d.bmp", i + 1);
+		char size[12];
+		snprintf(size, sizeof(size), "%011o", SCREENSHOT_BMP_SIZE);
+
+		unsigned int sum = 0, stored = 0;
+		for (int x = 0; x < SCREENSHOT_TAR_HEADER_SIZE; x++) {
+			sum += (x >= 148 && x < 156) ? ' ' : entry[x];
+		}
+		for (int x = 148; x < 154 && entry[x] >= '0' && entry[x] <= '7'; x++) {
+			stored = (stored << 3) | (entry[x] - '0');
+		}
+
+		ok = used == i
+		  && memcmp(entry, name, 17) == 0 // Including the end of the string
+		  && memcmp(entry + 124, size, 12) == 0
+		  && entry[156] == '0'
+		  && memcmp(entry + 257, "ustar", 5) == 0
+		  && stored == sum
+		  && entry[SCREENSHOT_TAR_HEADER_SIZE] == 'B' && entry[SCREENSHOT_TAR_HEADER_SIZE + 1] == 'M';
+		if (ok) used++;
+	}
+	fclose(file);
+
+	if (ok) *count = used;
+	return ok;
+}
+
+// Create screenshots.tar at its full size, as nothing can be allocated in-game
+static void createScreenshotTar(const char* path) {
+	// Keep screenshots of an archive that's not usable, if it was complete
+	if (getFileSize(path) >= 0x4BCC00) {
+		char backup[128];
+		for (int i = 1; i < 100; i++) {
+			// Same folder, ".tar" replaced with "-oldN.tar"
+			snprintf(backup, sizeof(backup), "%.*s-old%d.tar", (int)strlen(path) - 4, path, i);
+			if (access(backup, F_OK) != 0) break;
+		}
+		rename(path, backup);
+	}
+	remove(path);
+
+	FILE *file = fopen(path, "wb");
+	if (!file) return;
+
+	fseek(file, SCREENSHOT_TAR_SIZE - 1, SEEK_SET);
+	fputc('\0', file);
+	fclose(file);
+}
 
 void getIgmStrings(configuration* conf, bool b4ds) {
 	// Set In-Game Menu strings
@@ -1817,59 +1895,19 @@ int loadFromSD(configuration* conf, const char *bootstrapPath) {
 				screenshotPath = "fat:/_nds/nds-bootstrap/screenshots.tar";
 			}
 
-			if (getFileSize(screenshotPath.c_str()) < 0x4BCC00) {
-				char buffer[2][0x100] = {{0}};
-
+			if (!verifyScreenshotTar(screenshotPath.c_str(), &igmText->currentScreenshot)) {
 				myConsoleDemoInit();
 				iprintf("Creating screenshots.tar\n");
 				iprintf("Please wait...");
 
-				if (access(screenshotPath.c_str(), F_OK) == 0) {
-					remove(screenshotPath.c_str());
-				}
-
-				FILE *headerFile = fopen("nitro:/screenshotTarHeaders.bin", "rb");
-				if (headerFile) {
-					fread(buffer[0], 1, 0x100, headerFile);
-					FILE *screenshotFile = fopen(screenshotPath.c_str(), "wb");
-					if (screenshotFile) {
-						fseek(screenshotFile, 0x4BCC00 - 1, SEEK_SET);
-						fputc('\0', screenshotFile);
-
-						for (int i = 0; i < 50; i++) {
-							fseek(screenshotFile, i*0x18400, SEEK_SET);
-							fread(buffer[1], 1, 0x100, headerFile);
-							fwrite(buffer[1], 1, 0x100, screenshotFile);
-							fwrite(buffer[0], 1, 0x100, screenshotFile);
-						}
-
-						fclose(screenshotFile);
-					}
-					fclose(headerFile);
-				}
+				createScreenshotTar(screenshotPath.c_str());
 
 				consoleClear();
-				if (getFileSize(screenshotPath.c_str()) < 0x4BCC00) {
+				if (getFileSize(screenshotPath.c_str()) != SCREENSHOT_TAR_SIZE) {
 					iprintf("Failed to create screenshots.tar");
 					while (1) swiWaitForVBlank();
 				}
 				igmText->currentScreenshot = 0;
-			} else {
-				FILE *screenshotFile = fopen(screenshotPath.c_str(), "rb");
-				igmText->currentScreenshot = 50;
-				if (screenshotFile) {
-					fseek(screenshotFile, 0x200, SEEK_SET);
-					for (int i = 0; i < 50; i++) {
-						if(fgetc(screenshotFile) != 'B') {
-							igmText->currentScreenshot = i;
-							break;
-						}
-
-						fseek(screenshotFile, 0x18400 - 1, SEEK_CUR);
-					}
-
-					fclose(screenshotFile);
-				}
 			}
 
 			cebin = fopen(pageFilePath.c_str(), "r+");

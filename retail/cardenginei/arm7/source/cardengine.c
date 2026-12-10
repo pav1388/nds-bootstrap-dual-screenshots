@@ -36,6 +36,7 @@
 #include "my_sdmmc.h"
 #include "my_fat.h"
 #include "locations.h"
+#include "screenshot.h"
 #include "module_params.h"
 #include "unpatched_funcs.h"
 #include "debug_file.h"
@@ -994,13 +995,13 @@ void saveScreenshot(void) {
 	//if (doBak) bakSdData();
 #endif
 	//driveInitialize();
-	fileWrite((char*)INGAME_MENU_EXT_LOCATION, &screenshotFile, 0x200 + (igmText->currentScreenshot * 0x18400), 0x18046);
+	fileWrite((char*)INGAME_MENU_EXT_LOCATION, &screenshotFile, igmText->currentScreenshot * SCREENSHOT_ENTRY, SCREENSHOT_WRITE_SIZE);
 
 	// Skip until next blank slot
 	char magic;
 	do {
 		igmText->currentScreenshot++;
-		fileRead(&magic, &screenshotFile, 0x200 + (igmText->currentScreenshot * 0x18400), 1);
+		fileRead(&magic, &screenshotFile, 0x200 + (igmText->currentScreenshot * SCREENSHOT_ENTRY), 1);
 	} while(magic == 'B' && igmText->currentScreenshot < 50);
 
 		fileRead((char*)INGAME_MENU_EXT_LOCATION, &pageFile, 0x540000, 0x40000);

@@ -12,6 +12,8 @@
 #include "locations.h"
 #include "cardengine_header_arm9.h"
 #include "nds_header.h"
+#include "screenshot.h"
+#include "subscreen.h"
 #include "tonccpy.h"
 
 void DC_InvalidateRange(const void *base, u32 size);
@@ -27,14 +29,24 @@ static u8 bgBak[sizeof(igmText.font) * 4];
 static u16 bgMapBak[0x300];
 static u16 palBak[256];
 
+#ifndef B4DS
+// For drawing the sub screen into screenshots
+static struct SubScreen subScreen;
+static u8 vramCBak, vramHBak;
+static u16 powercntBak;
+static s32 *mainScreenSetting;
+static bool exceptionPalette;
+static u32 subReasons; // SUBSCREEN_* flags of the last screenshot
+#endif
+
 // For RAM viewer, global so it's persistant
 vu32 *address = (vu32*)0x02000000;
 static bool arm7Ram = false;
 static u8 arm7RamBak[0xC0];
 
 #ifndef B4DS
-static u16* vramBak = (u16*)INGAME_MENU_EXT_LOCATION+(0x18200/sizeof(u16));
-static u16* bmpBuffer = (u16*)INGAME_MENU_EXT_LOCATION;
+// The tar header goes before the BMP
+static u16* bmpBuffer = (u16*)(INGAME_MENU_EXT_LOCATION + SCREENSHOT_TAR_HEADER_SIZE);
 
 #define refreshRateCount 5
 static const char* refreshRateText[refreshRateCount] = {"29.9 Hz", "44.9 Hz", "50 Hz", "59.9 Hz", "74.9 Hz"};
@@ -47,15 +59,25 @@ static u16* vramBak = (u16*)INGAME_MENU_EXT_LOCATION_B4DS+(0x18200/sizeof(u16));
 static u16* bmpBuffer = (u16*)INGAME_MENU_EXT_LOCATION_B4DS;
 #endif
 
-// Header for a 256x192 16 bit (RGBA 565) BMP
+// Header for a 16 bit (RGBA 565) BMP, 256x192, or 256x384 with both screens
+#ifndef B4DS
+#define BMP_BYTE1 0x00 // Image size is 0x30000
+#define BMP_BYTE2 0x03
+#define BMP_HEIGHT 0x80, 0x01
+#else
+#define BMP_BYTE1 0x80 // Image size is 0x18000
+#define BMP_BYTE2 0x01
+#define BMP_HEIGHT 0xC0, 0x00
+#endif
 const static u8 bmpHeader[] = {
-	0x42, 0x4D, 0x46, 0x80, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x46, 0x00,
-	0x00, 0x00, 0x38, 0x00, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0xC0, 0x00,
-	0x00, 0x00, 0x01, 0x00, 0x10, 0x00, 0x03, 0x00, 0x00, 0x00, 0x00, 0x80,
-	0x01, 0x00, 0x13, 0x0B, 0x00, 0x00, 0x13, 0x0B, 0x00, 0x00, 0x00, 0x00,
+	0x42, 0x4D, 0x46, BMP_BYTE1, BMP_BYTE2, 0x00, 0x00, 0x00, 0x00, 0x00, 0x46, 0x00,
+	0x00, 0x00, 0x38, 0x00, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, BMP_HEIGHT,
+	0x00, 0x00, 0x01, 0x00, 0x10, 0x00, 0x03, 0x00, 0x00, 0x00, 0x00, BMP_BYTE1,
+	BMP_BYTE2, 0x00, 0x13, 0x0B, 0x00, 0x00, 0x13, 0x0B, 0x00, 0x00, 0x00, 0x00,
 	0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0xF8, 0x00, 0x00, 0xE0, 0x07,
 	0x00, 0x00, 0x1F, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00
 };
+_Static_assert(sizeof(bmpHeader) == 0x46, "BMP header must be 70 bytes");
 
 #define KEYS sharedAddr[5]
 
@@ -238,6 +260,20 @@ void clearScreen(bool main) {
 	toncset16(main ? BG_MAP_RAM(15) : BG_MAP_RAM_SUB(15), 0, 0x300);
 }
 
+static void loadMenuGraphics(bool exception) {
+	toncset16(BG_PALETTE_SUB, igmPal[exception ? 7 : 6], 256);
+	for(int i = 0; i < 6; i++) {
+		BG_PALETTE_SUB[i * 0x10 + 1] = igmPal[i];
+	}
+
+	for(int i = 0; i < sizeof(igmText.font); i++) {	// Load font from 1bpp to 4bpp
+		u8 val = igmText.font[i];
+		BG_GFX_SUB[i * 2]     = (val & 1) | ((val & 2) << 3) | ((val & 4) << 6) | ((val & 8) << 9);
+		val >>= 4;
+		BG_GFX_SUB[i * 2 + 1] = (val & 1) | ((val & 2) << 3) | ((val & 4) << 6) | ((val & 8) << 9);
+	}
+}
+
 bool boolQuestion(const unsigned char *str) {
 	clearScreen(false);
 
@@ -274,6 +310,98 @@ bool boolQuestion(const unsigned char *str) {
 
 #define VRAM_x(bank) ((u16*)(0x6800000 + (0x0020000 * (bank))))
 #define VRAM_x_CR(bank) (((vu8*)0x04000240)[bank])
+
+#ifndef B4DS
+// screenshots.tar is created empty, so each entry brings its own tar header
+static void makeTarHeader(u8 *header, int number, u32 reasons) {
+	toncset(header, 0, SCREENSHOT_TAR_HEADER_SIZE);
+	tonccpy(header, "screenshot", 10);
+	header[10] = '0' + number / 10;
+	header[11] = '0' + number % 10;
+	tonccpy(header + 12, ".bmp", 4);
+	tonccpy(header + 100, "0000644", 7); // Mode
+	tonccpy(header + 108, "0000000", 7); // Owner
+	tonccpy(header + 116, "0000000", 7); // Group
+	u32 size = SCREENSHOT_BMP_SIZE;
+	for (int i = 10; i >= 0; i--) {
+		header[124 + i] = '0' + (size & 7); // Octal
+		size >>= 3;
+	}
+	tonccpy(header + 136, "00000000000", 11); // Time
+	toncset(header + 148, ' ', 8); // Checksum is counted as spaces
+	header[156] = '0'; // Regular file
+	tonccpy(header + 257, "ustar", 5);
+	tonccpy(header + 263, "00", 2);
+
+	// The owner name tells which parts of the sub screen may be inexact
+	if (reasons) {
+		u8 *name = header + 265; // 32 bytes
+		tonccpy(name, "approx-sub:", 11);
+		name += 11;
+		static const char *const words[] = {"aff", "win", "mos", "fx"};
+		bool first = true;
+		for (int i = 0; i < 4; i++) {
+			if (!(reasons & BIT(i))) continue;
+			if (!first) *name++ = ',';
+			first = false;
+			for (const char *c = words[i]; *c; c++) *name++ = *c;
+		}
+	}
+
+	u32 sum = 0;
+	for (int i = 0; i < SCREENSHOT_TAR_HEADER_SIZE; i++) {
+		sum += header[i];
+	}
+	for (int i = 5; i >= 0; i--) {
+		header[148 + i] = '0' + (sum & 7);
+		sum >>= 3;
+	}
+	header[154] = 0; // Followed by a space
+}
+
+// Draw the sub screen as the game left it, which means temporarily removing the menu
+static u32 drawSubScreen(u16 *dst) {
+	SetBrightness(1, -31); // Hide the screen meanwhile
+
+	// Give the game its graphics and VRAM mapping back
+	tonccpy(BG_MAP_RAM_SUB(15), bgMapBak, sizeof(bgMapBak));
+	tonccpy(BG_GFX_SUB, bgBak, sizeof(igmText.font) * 4);
+	tonccpy(BG_PALETTE_SUB, palBak, sizeof(palBak));
+	VRAM_C_CR = vramCBak;
+	VRAM_H_CR = vramHBak;
+
+	// Extended palettes can only be read while mapped to LCD
+	const u8 vramICr = VRAM_I_CR;
+	subScreen.bgExtPal = NULL;
+	subScreen.objExtPal = NULL;
+	if ((vramHBak & 0x83) == 0x82) {
+		VRAM_H_CR = VRAM_ENABLE;
+		subScreen.bgExtPal = (u16*)0x06898000;
+	}
+	if ((vramICr & 0x83) == 0x83) {
+		VRAM_I_CR = VRAM_ENABLE;
+		subScreen.objExtPal = (u16*)0x068A0000;
+	}
+
+	subScreen.bgVram = (u8*)0x06200000;
+	subScreen.objVram = (u8*)0x06600000;
+	subScreen.bgPal = BG_PALETTE_SUB;
+	subScreen.objPal = BG_PALETTE_SUB + 0x100;
+	subScreen.oam = (u16*)0x07000400;
+	// Last bytes of the buffer, the VRAM backup is no longer needed
+	subScreen.scratch = (u32*)(INGAME_MENU_EXT_LOCATION + 0x3E000);
+	const u32 reasons = renderSubScreen(&subScreen, dst);
+
+	// Bring the menu back
+	VRAM_I_CR = vramICr;
+	if (vramCBak & 4) VRAM_C_CR = VRAM_C_LCD;
+	VRAM_H_CR = VRAM_ENABLE | VRAM_H_SUB_BG;
+	clearScreen(false);
+	loadMenuGraphics(exceptionPalette);
+	SetBrightness(1, 0);
+	return reasons;
+}
+#endif
 
 static void screenshot(void) {
 	// Try to find the safest bank to capture to
@@ -354,13 +482,23 @@ static void screenshot(void) {
 	}
 	#endif
 
+	#ifndef B4DS
+	// The BMP is stored bottom line first, so the top screen is its second half
+	const bool mainOnTop = *mainScreenSetting == 2 || (*mainScreenSetting != 1 && (powercntBak & POWER_SWAP_LCDS));
+	u16 *pixels = bmpBuffer + sizeof(bmpHeader) / sizeof(u16);
+	u16 *mainPixels = pixels + (mainOnTop ? 256 * 192 : 0);
+	u16 *subPixels = pixels + (mainOnTop ? 0 : 256 * 192);
+	// Keep the VRAM backup clear of the main screen's half of the buffer
+	u16 *vramBak = (u16*)(INGAME_MENU_EXT_LOCATION + (mainOnTop ? 0 : 0x28000));
+	#else
+	u16 *mainPixels = bmpBuffer + sizeof(bmpHeader) / sizeof(u16);
+	#endif
+
 	// Backup VRAM bank
 	tonccpy(vramBak, VRAM_x(vramBank), 0x18000);
 
 	REG_DISPCAPCNT = DCAP_BANK(vramBank) | DCAP_SIZE(DCAP_SIZE_256x192) | DCAP_MODE(captureMode) | DCAP_ENABLE;
 	while(REG_DISPCAPCNT & DCAP_ENABLE);
-
-	tonccpy(bmpBuffer, bmpHeader, sizeof(bmpHeader));
 
 	// ABGR 1555 -> RGB 565
 	for (int i = 0; i < 256 * 192; i++) {
@@ -369,7 +507,7 @@ static void screenshot(void) {
 	}
 
 	// Write image data, upside down as that's how BMPs want it
-	u16 *bmp = bmpBuffer + sizeof(bmpHeader) / sizeof(u16);
+	u16 *bmp = mainPixels;
 	for(int i = 191; i >= 0; i--) {
 		tonccpy(bmp, VRAM_x(vramBank) + (i * 256), 256 * sizeof(u16));
 		bmp += 256;
@@ -378,6 +516,16 @@ static void screenshot(void) {
 	// Restore VRAM bank
 	tonccpy(VRAM_x(vramBank), vramBak, 0x18000);
 	VRAM_x_CR(vramBank) = vramCr;
+
+	#ifndef B4DS
+	subReasons = drawSubScreen(subPixels); // After this the VRAM backup may be overwritten
+	#endif
+
+	tonccpy(bmpBuffer, bmpHeader, sizeof(bmpHeader));
+	#ifndef B4DS
+	makeTarHeader((u8*)INGAME_MENU_EXT_LOCATION, igmText.currentScreenshot + 1, subReasons);
+	DC_FlushRange((char*)INGAME_MENU_EXT_LOCATION, SCREENSHOT_WRITE_SIZE);
+	#endif
 
 	#ifdef B4DS
 	codeJumpWord = ce9->saveScreenshot;
@@ -484,6 +632,28 @@ static void drawMainMenu(MenuItem *menuItems, int menuItemCount) {
 	// Print battery
 	printChar(0x20 - 5, 0x18 - 2, '\2', FONT_LIGHT_BLUE, false);
 	printChar(0x20 - 2, 0x18 - 2, '\7', FONT_LIGHT_BLUE, false);
+
+	// Say what is missing from the sub screen of the last screenshot (English only)
+	if (subReasons) {
+		static unsigned char note[32];
+		static const char *const words[] = {"rotation", "windows", "mosaic", "effects"};
+		unsigned char *dst = note;
+		for (int i = 0; i < 4; i++) {
+			if (!(subReasons & BIT(i))) continue;
+			if (dst != note) *dst++ = ',';
+			for (const char *c = words[i]; *c; c++) *dst++ = *c;
+		}
+		*dst = 0;
+
+		const unsigned char title[] = "Sub screen may be inexact:";
+		if (igmText.rtl) {
+			printRight(0x1E, 0x12, title, FONT_LIGHT_GRAY, false);
+			printRight(0x1E, 0x13, note, FONT_LIGHT_GRAY, false);
+		} else {
+			print(1, 0x12, title, FONT_LIGHT_GRAY, false);
+			print(1, 0x13, note, FONT_LIGHT_GRAY, false);
+		}
+	}
 	#endif
 }
 
@@ -876,6 +1046,26 @@ u32 inGameMenu(s32 *mainScreen, u32 consoleModel, s32 *exceptionRegisters) {
 
 	u16 masterBright = *(vu16*)0x0400106C;
 
+	#ifndef B4DS
+	// Read before the menu changes them
+	subScreen.dispcnt = dispcnt;
+	subScreen.bgcnt[0] = bg0cnt;
+	subScreen.bgcnt[1] = bg1cnt;
+	subScreen.bgcnt[2] = bg2cnt;
+	subScreen.bgcnt[3] = bg3cnt;
+	subScreen.bldcnt = REG_BLDCNT_SUB;
+	subScreen.bldalpha = REG_BLDALPHA_SUB;
+	subScreen.masterBright = masterBright;
+	subScreen.winin = *(vu16*)0x04001048;
+	subScreen.winout = *(vu16*)0x0400104A;
+	subReasons = 0;
+	vramCBak = vramCCr;
+	vramHBak = vramHCr;
+	powercntBak = powercnt;
+	mainScreenSetting = mainScreen;
+	exceptionPalette = exception;
+	#endif
+
 	REG_DISPCNT_SUB = MODE_0_2D | DISPLAY_BG3_ACTIVE;
 	REG_BG0CNT_SUB = 0;
 	REG_BG1CNT_SUB = 0;
@@ -902,18 +1092,8 @@ u32 inGameMenu(s32 *mainScreen, u32 consoleModel, s32 *exceptionRegisters) {
 	clearScreen(false);
 
 	tonccpy(palBak, BG_PALETTE_SUB, sizeof(palBak));	// Backup the palette
-	toncset16(BG_PALETTE_SUB, igmPal[exception ? 7 : 6], 256);
-	for(int i = 0; i < 6; i++) {
-		BG_PALETTE_SUB[i * 0x10 + 1] = igmPal[i];
-	}
-
 	tonccpy(bgBak, BG_GFX_SUB, sizeof(igmText.font) * 4);	// Backup the original graphics
-	for(int i = 0; i < sizeof(igmText.font); i++) {	// Load font from 1bpp to 4bpp
-		u8 val = igmText.font[i];
-		BG_GFX_SUB[i * 2]     = (val & 1) | ((val & 2) << 3) | ((val & 4) << 6) | ((val & 8) << 9);
-		val >>= 4;
-		BG_GFX_SUB[i * 2 + 1] = (val & 1) | ((val & 2) << 3) | ((val & 4) << 6) | ((val & 8) << 9);
-	}
+	loadMenuGraphics(exception);
 
 	// Let ARM7 know the menu loaded
 	sharedAddr[5] = 0x59444552; // 'REDY'
