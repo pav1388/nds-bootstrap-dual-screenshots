@@ -11,11 +11,13 @@
 
 // Why the picture may differ from what the screen showed. Those registers
 // can't be read back, so the picture can only be drawn without them
-#define SUBSCREEN_AFFINE 1 // Background rotation and scaling (matrix and origin)
-#define SUBSCREEN_WINDOW 2 // Window positions
-#define SUBSCREEN_MOSAIC 4 // Mosaic size
+#define SUBSCREEN_AFFINE 1 // Background rotation and scaling (matrix and origin), if the background can be seen
+#define SUBSCREEN_WINDOW 2 // Window positions, if windows change which layers are shown
+#define SUBSCREEN_MOSAIC 4 // Mosaic size, if a background or sprite with mosaic can be seen
 #define SUBSCREEN_EFFECT 8 // Fade amount (BLDY) and blend coefficients (BLDALPHA)
-// Scrolling of backgrounds can't be told apart from no scrolling, so it's not listed
+#define SUBSCREEN_HBLANK 16 // A repeating HBlank DMA is running; it may change registers on every line
+// Scrolling of backgrounds can't be told apart from no scrolling, so it's not listed.
+// HBlank DMA can't be tied to the sub engine (its destination is write-only), so it's a guess
 
 struct SubScreen {
 	// Registers as the game left them
@@ -23,6 +25,7 @@ struct SubScreen {
 	u16 bgcnt[4];
 	u16 bldcnt, bldalpha, masterBright;
 	u16 winin, winout;
+	u16 dmaCnt[4]; // Upper half of DMA0-3 control, which can be read
 
 	// Memory
 	const u8 *bgVram, *objVram; // 128KB each

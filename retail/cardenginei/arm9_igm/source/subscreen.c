@@ -286,27 +286,43 @@ u32 renderSubScreen(const struct SubScreen *s, u16 *dst) {
 		return 0;
 	}
 
-	// Things that can't be drawn right, found from the registers that can be read
+	// Backgrounds that are drawn wrong if they are seen: rotation and scaling can't be read
+	// and mosaic size neither. They only count if some pixel isn't covered by a layer above
+	// (checked below, once the layers are drawn)
+	u32 affineBgs = 0, mosaicBgs = 0, visibleBgs = 0;
 	for (int n = 0; n < 4 && mode <= 5; n++) {
 		if (!(s->dispcnt & (0x100 << n))) continue;
-		if (kinds[mode][n] != 'T') inexact |= SUBSCREEN_AFFINE;
-		if (s->bgcnt[n] & 0x40) inexact |= SUBSCREEN_MOSAIC;
+		if (kinds[mode][n] != 'T') affineBgs |= BIT(n);
+		if (s->bgcnt[n] & 0x40) mosaicBgs |= BIT(n);
 	}
+	const u32 checkBgs = affineBgs | mosaicBgs;
 
-	// A window only matters if it shows different layers than outside the windows.
+	// Backgrounds and sprites that are enabled
+	const u32 enabledLayers = (s->dispcnt >> 8) & 0x1F;
+
+	// A window only matters if it shows different layers than outside the windows, and only
+	// layers that are shown (and color effects if used) count.
 	// If WININ and WINOUT read as zero they can't be trusted either
 	const u32 windows = (s->dispcnt >> 13) & 7;
 	if (windows) {
-		const u32 outside = s->winout & 0x3F;
+		const u32 compared = enabledLayers | ((s->bldcnt & 0xC0) ? 0x20 : 0); // Bit 5: color effects
+		const u32 outside = s->winout & compared;
 		if ((!s->winin && !s->winout)
-		 || ((windows & 1) && (s->winin & 0x3F) != outside)
-		 || ((windows & 2) && ((s->winin >> 8) & 0x3F) != outside)
-		 || ((windows & 4) && ((s->winout >> 8) & 0x3F) != outside))
+		 || ((windows & 1) && (s->winin & compared) != outside)
+		 || ((windows & 2) && ((s->winin >> 8) & compared) != outside)
+		 || ((windows & 4) && ((s->winout >> 8) & compared) != outside))
 			inexact |= SUBSCREEN_WINDOW;
 	}
 
-	// Fading by BLDY, which can't be read
-	if (((s->bldcnt >> 6) & 3) >= 2 && (s->bldcnt & 0x3F)) inexact |= SUBSCREEN_EFFECT;
+	// A DMA started by HBlank that repeats may be rewriting registers every line.
+	// Without repeating it runs once
+	for (int i = 0; i < 4; i++) {
+		if ((s->dmaCnt[i] & 0x8000) && ((s->dmaCnt[i] >> 11) & 7) == 2 && (s->dmaCnt[i] & 0x200))
+			inexact |= SUBSCREEN_HBLANK;
+	}
+
+	// Fading by BLDY, which can't be read, of layers that are shown (the backdrop always is)
+	if (((s->bldcnt >> 6) & 3) >= 2 && (s->bldcnt & (enabledLayers | BIT(LAYER_BACKDROP)))) inexact |= SUBSCREEN_EFFECT;
 
 	for (int line = 0; line < 192; line++) {
 		const u32 backdrop = (s->bgPal[0] & 0x7FFF) | LAYER(LAYER_BACKDROP);
@@ -331,11 +347,36 @@ u32 renderSubScreen(const struct SubScreen *s, u16 *dst) {
 			}
 		}
 
+		// Which of the checked backgrounds can be seen: any pixel where the top layer is not above it,
+		// as it may be drawn there once its position is known, or that blends it as the lower layer
+		if (checkBgs & ~visibleBgs) {
+			for (int x = 0; x < 256; x++) {
+				const u32 layers = top[x] >> 16;
+				int rank = 100; // Backdrop
+				if (layers & BIT(LAYER_OBJ)) {
+					rank = objPrio[x] * 5;
+				} else if (!(layers & BIT(LAYER_BACKDROP))) {
+					for (int n = 0; n < 4; n++) {
+						if (layers & BIT(n)) rank = (s->bgcnt[n] & 3) * 5 + n + 1;
+					}
+				}
+				for (int n = 0; n < 4; n++) {
+					if (!(checkBgs & BIT(n))) continue;
+					if (rank >= (s->bgcnt[n] & 3) * 5 + n + 1
+					 || (((under[x] >> 16) & BIT(n)) && (s->bldcnt & (0x100 << n))))
+						visibleBgs |= BIT(n);
+				}
+			}
+		}
+
 		u16 *out = dst + (191 - line) * 256;
 		for (int x = 0; x < 256; x++) {
 			out[x] = finish(s, top[x], under[x]);
 		}
 	}
+
+	if (visibleBgs & affineBgs) inexact |= SUBSCREEN_AFFINE;
+	if (visibleBgs & mosaicBgs) inexact |= SUBSCREEN_MOSAIC;
 
 	return inexact;
 }

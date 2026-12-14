@@ -27,7 +27,8 @@ struct IgmText {
 
 	bool rtl;
 	u16 hotkey;
-	u8 currentScreenshot;
+	u8 currentScreenshot; // Slots of screenshots.tar that are used, of SCREENSHOT_SLOTS
+	u8 screenshotBoth; // How many of those screenshots took two slots (both screens)
 	int manualLine;
 	int manualMaxLine;
 };

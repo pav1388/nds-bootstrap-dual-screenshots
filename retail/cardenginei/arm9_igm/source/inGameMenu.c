@@ -37,6 +37,11 @@ static u16 powercntBak;
 static s32 *mainScreenSetting;
 static bool exceptionPalette;
 static u32 subReasons; // SUBSCREEN_* flags of the last screenshot
+#define SHOT_BOTH 0 // Screens that go into a screenshot
+#define SHOT_MAIN 1
+#define SHOT_SUB  2
+static u8 screenshotMode; // SHOT_BOTH is 0, so it's the default
+static u16 subRegs[0x30]; // Raw reads of 0x04001010-0x0400106E, for the registers screen
 #endif
 
 // For RAM viewer, global so it's persistant
@@ -78,6 +83,22 @@ const static u8 bmpHeader[] = {
 	0x00, 0x00, 0x1F, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00
 };
 _Static_assert(sizeof(bmpHeader) == 0x46, "BMP header must be 70 bytes");
+
+#ifndef B4DS
+// The header above is for both screens, 256x384. One screen is 256x192
+static void writeBmpHeader(bool both) {
+	u8 *header = (u8*)bmpBuffer;
+	tonccpy(header, bmpHeader, sizeof(bmpHeader));
+	if (!both) {
+		header[3] = 0x80; // File size is 0x18046
+		header[4] = 0x01;
+		header[22] = 0xC0; // Height
+		header[23] = 0x00;
+		header[35] = 0x80; // Image size is 0x18000
+		header[36] = 0x01;
+	}
+}
+#endif
 
 #define KEYS sharedAddr[5]
 
@@ -313,16 +334,17 @@ bool boolQuestion(const unsigned char *str) {
 
 #ifndef B4DS
 // screenshots.tar is created empty, so each entry brings its own tar header
-static void makeTarHeader(u8 *header, int number, u32 reasons) {
+static void makeTarHeader(u8 *header, int number, u32 reasons, u32 bmpSize) {
 	toncset(header, 0, SCREENSHOT_TAR_HEADER_SIZE);
 	tonccpy(header, "screenshot", 10);
-	header[10] = '0' + number / 10;
-	header[11] = '0' + number % 10;
-	tonccpy(header + 12, ".bmp", 4);
+	header[10] = '0' + number / 100;
+	header[11] = '0' + (number / 10) % 10;
+	header[12] = '0' + number % 10;
+	tonccpy(header + 13, ".bmp", 4);
 	tonccpy(header + 100, "0000644", 7); // Mode
 	tonccpy(header + 108, "0000000", 7); // Owner
 	tonccpy(header + 116, "0000000", 7); // Group
-	u32 size = SCREENSHOT_BMP_SIZE;
+	u32 size = bmpSize;
 	for (int i = 10; i >= 0; i--) {
 		header[124 + i] = '0' + (size & 7); // Octal
 		size >>= 3;
@@ -338,9 +360,9 @@ static void makeTarHeader(u8 *header, int number, u32 reasons) {
 		u8 *name = header + 265; // 32 bytes
 		tonccpy(name, "approx-sub:", 11);
 		name += 11;
-		static const char *const words[] = {"aff", "win", "mos", "fx"};
+		static const char *const words[] = {"aff", "win", "mos", "fx", "dma"};
 		bool first = true;
-		for (int i = 0; i < 4; i++) {
+		for (int i = 0; i < 5; i++) {
 			if (!(reasons & BIT(i))) continue;
 			if (!first) *name++ = ',';
 			first = false;
@@ -436,12 +458,54 @@ static void screenshot(void) {
 
 		clearScreen(false);
 
-		toncset16(BG_MAP_RAM_SUB(15) + 0x20 * 9 + 5, '-', 20);
-		printCenter(15, 10, igmText.selectBank, FONT_WHITE, false);
-		printChar(15, 12, 'A' + vramBank, FONT_LIGHT_BLUE, false);
-		toncset16(BG_MAP_RAM_SUB(15) + 0x20 * 13 + 5, '-', 20);
+		#ifndef B4DS
+		// Slots of the archive that this screenshot takes, and what is left of them
+		const int needed = screenshotMode == SHOT_BOTH ? 2 : 1;
+		const int free = SCREENSHOT_SLOTS - igmText.currentScreenshot;
+		// The bank is not used when only the sub screen is saved
+		const FontPalette bankColor = screenshotMode == SHOT_SUB ? FONT_DARKER_GRAY : FONT_WHITE;
+		static const unsigned char *const modeNames[] = {
+			(const unsigned char *)"both screens",
+			(const unsigned char *)"only main-screen",
+			(const unsigned char *)"only sub-screen"
+		};
 
-		FontPalette color = igmText.currentScreenshot == 50 ? FONT_RED : FONT_LIME;
+		print(5, 2, (const unsigned char *)"Take a screenshot of:", FONT_LIGHT_GRAY, false);
+		toncset16(BG_MAP_RAM_SUB(15) + 0x20 * 3 + 5, '-', 20);
+		printCenter(15, 4, modeNames[screenshotMode], FONT_LIME, false);
+		toncset16(BG_MAP_RAM_SUB(15) + 0x20 * 5 + 5, '-', 20);
+		#else
+		const int needed = 1;
+		const int free = 50 - igmText.currentScreenshot;
+		const FontPalette bankColor = FONT_WHITE;
+		#endif
+
+		toncset16(BG_MAP_RAM_SUB(15) + 0x20 * 9 + 5, '-' | (bankColor << 12), 20);
+		printCenter(15, 10, igmText.selectBank, bankColor, false);
+		printChar(15, 12, 'A' + vramBank, bankColor == FONT_WHITE ? FONT_LIGHT_BLUE : bankColor, false);
+		toncset16(BG_MAP_RAM_SUB(15) + 0x20 * 13 + 5, '-' | (bankColor << 12), 20);
+
+		FontPalette color = free < needed ? FONT_RED : FONT_LIME;
+		#ifndef B4DS
+		// Up to 100, so three digits
+		if(igmText.rtl) {
+			printDec(5, 14, igmText.currentScreenshot, 3, color, false);
+			printChar(8, 14, '/', color, false);
+			printDec(9, 14, SCREENSHOT_SLOTS, 3, color, false);
+			printRight(24, 14, igmText.count, 0, false);
+		} else {
+			print(5, 14, igmText.count, 0, false);
+			printDec(18, 14, igmText.currentScreenshot, 3, color, false);
+			printChar(21, 14, '/', color, false);
+			printDec(22, 14, SCREENSHOT_SLOTS, 3, color, false);
+		}
+
+		if(free < needed) {
+			print(5, 16, (const unsigned char *)(free == 0 ? "Archive is full" : "Needs 2 free slots"), FONT_RED, false);
+		}
+		print(5, 20, (const unsigned char *)"Up/Down: screens", FONT_LIGHT_GRAY, false);
+		print(5, 21, (const unsigned char *)"Left/Right: bank", FONT_LIGHT_GRAY, false);
+		#else
 		if(igmText.rtl) {
 			printDec(6, 14, igmText.currentScreenshot, 2, color, false);
 			printChar(8, 14, '/', color, false);
@@ -454,22 +518,45 @@ static void screenshot(void) {
 			printDec(22, 14, 50, 2, color, false);
 
 		}
+		#endif
 
 		waitKeys(KEY_UP | KEY_DOWN | KEY_LEFT | KEY_RIGHT | KEY_A | KEY_B);
 
+		#ifndef B4DS
+		if (KEYS & KEY_UP) {
+			screenshotMode = (screenshotMode + 2) % 3;
+		} else if (KEYS & KEY_DOWN) {
+			screenshotMode = (screenshotMode + 1) % 3;
+		} else if (KEYS & KEY_LEFT) {
+			if(vramBank > 0)
+				cursorPosition--;
+		} else if (KEYS & KEY_RIGHT) {
+			if(vramBank < 3)
+				cursorPosition++;
+		}
+		#else
 		if (KEYS & (KEY_UP | KEY_LEFT)) {
 			if(vramBank > 0)
 				cursorPosition--;
 		} else if (KEYS & (KEY_DOWN | KEY_RIGHT)) {
 			if(vramBank < 3)
 				cursorPosition++;
-		} else if(KEYS & KEY_A && igmText.currentScreenshot < 50) {
+		}
+		#endif
+		else if(KEYS & KEY_A && free >= needed) {
 			break;
 		} else if(KEYS & KEY_B) {
 			VRAM_x_CR(vramBank) = vramCr;
 			return;
 		}
 	}
+
+	#ifndef B4DS
+	const bool useMain = screenshotMode != SHOT_SUB;
+	const bool useSub = screenshotMode != SHOT_MAIN;
+	const bool both = useMain && useSub;
+	const u32 slots = both ? 2 : 1; // Of screenshots.tar
+	#endif
 
 	#ifdef B4DS
 	codeJumpWord = ce9->prepareScreenshot;
@@ -483,48 +570,59 @@ static void screenshot(void) {
 	#endif
 
 	#ifndef B4DS
-	// The BMP is stored bottom line first, so the top screen is its second half
+	// The BMP is stored bottom line first, so the top screen is its second half.
+	// With only one screen, it's the only half
 	const bool mainOnTop = *mainScreenSetting == 2 || (*mainScreenSetting != 1 && (powercntBak & POWER_SWAP_LCDS));
 	u16 *pixels = bmpBuffer + sizeof(bmpHeader) / sizeof(u16);
-	u16 *mainPixels = pixels + (mainOnTop ? 256 * 192 : 0);
-	u16 *subPixels = pixels + (mainOnTop ? 0 : 256 * 192);
+	u16 *mainPixels = pixels + (both && mainOnTop ? 256 * 192 : 0);
+	u16 *subPixels = pixels + (both && !mainOnTop ? 256 * 192 : 0);
 	// Keep the VRAM backup clear of the main screen's half of the buffer
-	u16 *vramBak = (u16*)(INGAME_MENU_EXT_LOCATION + (mainOnTop ? 0 : 0x28000));
+	u16 *vramBak = (u16*)(INGAME_MENU_EXT_LOCATION + (both && mainOnTop ? 0 : 0x28000));
 	#else
 	u16 *mainPixels = bmpBuffer + sizeof(bmpHeader) / sizeof(u16);
 	#endif
 
-	// Backup VRAM bank
-	tonccpy(vramBak, VRAM_x(vramBank), 0x18000);
+	#ifndef B4DS
+	if (useMain) {
+	#endif
+		// Backup VRAM bank
+		tonccpy(vramBak, VRAM_x(vramBank), 0x18000);
 
-	REG_DISPCAPCNT = DCAP_BANK(vramBank) | DCAP_SIZE(DCAP_SIZE_256x192) | DCAP_MODE(captureMode) | DCAP_ENABLE;
-	while(REG_DISPCAPCNT & DCAP_ENABLE);
+		REG_DISPCAPCNT = DCAP_BANK(vramBank) | DCAP_SIZE(DCAP_SIZE_256x192) | DCAP_MODE(captureMode) | DCAP_ENABLE;
+		while(REG_DISPCAPCNT & DCAP_ENABLE);
 
-	// ABGR 1555 -> RGB 565
-	for (int i = 0; i < 256 * 192; i++) {
-		u16 val = VRAM_x(vramBank)[i];
-		VRAM_x(vramBank)[i] = ((val >> 10) & 31) | ((val & (31 << 5)) << 1) | ((val & 31) << 11);
+		// ABGR 1555 -> RGB 565
+		for (int i = 0; i < 256 * 192; i++) {
+			u16 val = VRAM_x(vramBank)[i];
+			VRAM_x(vramBank)[i] = ((val >> 10) & 31) | ((val & (31 << 5)) << 1) | ((val & 31) << 11);
+		}
+
+		// Write image data, upside down as that's how BMPs want it
+		u16 *bmp = mainPixels;
+		for(int i = 191; i >= 0; i--) {
+			tonccpy(bmp, VRAM_x(vramBank) + (i * 256), 256 * sizeof(u16));
+			bmp += 256;
+		}
+
+		// Restore VRAM bank
+		tonccpy(VRAM_x(vramBank), vramBak, 0x18000);
+	#ifndef B4DS
 	}
-
-	// Write image data, upside down as that's how BMPs want it
-	u16 *bmp = mainPixels;
-	for(int i = 191; i >= 0; i--) {
-		tonccpy(bmp, VRAM_x(vramBank) + (i * 256), 256 * sizeof(u16));
-		bmp += 256;
-	}
-
-	// Restore VRAM bank
-	tonccpy(VRAM_x(vramBank), vramBak, 0x18000);
+	#endif
 	VRAM_x_CR(vramBank) = vramCr;
 
 	#ifndef B4DS
-	subReasons = drawSubScreen(subPixels); // After this the VRAM backup may be overwritten
+	subReasons = useSub ? drawSubScreen(subPixels) : 0; // After this the VRAM backup may be overwritten
 	#endif
 
-	tonccpy(bmpBuffer, bmpHeader, sizeof(bmpHeader));
 	#ifndef B4DS
-	makeTarHeader((u8*)INGAME_MENU_EXT_LOCATION, igmText.currentScreenshot + 1, subReasons);
-	DC_FlushRange((char*)INGAME_MENU_EXT_LOCATION, SCREENSHOT_WRITE_SIZE);
+	writeBmpHeader(both);
+	// The number in the name counts the screenshots, not the slots
+	makeTarHeader((u8*)INGAME_MENU_EXT_LOCATION, igmText.currentScreenshot - igmText.screenshotBoth + 1, subReasons, SCREENSHOT_BMP_SIZE(slots));
+	DC_FlushRange((char*)INGAME_MENU_EXT_LOCATION, SCREENSHOT_WRITE_SIZE(slots));
+	sharedAddr[0] = slots; // For ARM7
+	#else
+	tonccpy(bmpBuffer, bmpHeader, sizeof(bmpHeader));
 	#endif
 
 	#ifdef B4DS
@@ -536,7 +634,7 @@ static void screenshot(void) {
 		while (REG_VCOUNT != 191) mySwiDelay(100);
 		while (REG_VCOUNT == 191) mySwiDelay(100);
 	}
-	DC_InvalidateRange(&igmText.currentScreenshot, 1);
+	DC_InvalidateRange(&igmText.currentScreenshot, 2); // And screenshotBoth, next to it
 	DC_InvalidateRange((char*)INGAME_MENU_EXT_LOCATION, 0x40000);
 	#endif
 }
@@ -613,15 +711,103 @@ static void drawCursor(u8 line) {
 	BG_MAP_RAM_SUB(15)[line * 0x20 + pos] = igmText.rtl ? '<' : '>';
 }
 
+#ifndef B4DS
+static const unsigned char dualInfoLabel[] = "dual-shots v0.2.2 (debug reg)";
+
+// Sub engine registers as the game left them, to see what the sub screen of a screenshot relies on
+static void dualInfoScreen(void) {
+	#define S(str) ((const unsigned char *)(str))
+	#define LABEL(x, y, str) print(x, y, S(str), FONT_LIGHT_BLUE, false)
+	#define REG(off) subRegs[((off) - 0x10) / 2]
+	#define REG32(off) ((u32)REG(off) | ((u32)REG((off) + 2) << 16))
+
+	clearScreen(false);
+	print(1, 0, dualInfoLabel, FONT_WHITE, false);
+	print(1, 1, S("Registers when the menu opened"), FONT_LIGHT_GRAY, false);
+
+	// Registers that can be read back
+	LABEL(1, 3, "DISPCNT");
+	printHex(9, 3, subScreen.dispcnt, 4, FONT_WHITE, false);
+	for (int i = 0; i < 4; i++) {
+		const int x = (i & 1) ? 12 : 1, y = 4 + (i >> 1);
+		printChar(x, y, 'B', FONT_LIGHT_BLUE, false);
+		printChar(x + 1, y, 'G', FONT_LIGHT_BLUE, false);
+		printChar(x + 2, y, '0' + i, FONT_LIGHT_BLUE, false);
+		printHex(x + 4, y, subScreen.bgcnt[i], 2, FONT_WHITE, false);
+	}
+	LABEL(1, 6, "BLDC");
+	printHex(6, 6, subScreen.bldcnt, 2, FONT_WHITE, false);
+	LABEL(12, 6, "BLDA");
+	printHex(17, 6, subScreen.bldalpha, 2, FONT_WHITE, false);
+	LABEL(1, 7, "MBRI");
+	printHex(6, 7, subScreen.masterBright, 2, FONT_WHITE, false);
+	LABEL(12, 7, "WIN");
+	printHex(16, 7, subScreen.winin, 2, FONT_WHITE, false);
+	printHex(21, 7, subScreen.winout, 2, FONT_WHITE, false);
+	LABEL(1, 8, "DMA");
+	for (int i = 0; i < 4; i++) {
+		printHex(5 + i * 5, 8, subScreen.dmaCnt[i], 2, FONT_WHITE, false);
+	}
+
+	// Registers that are write-only according to the documentation, as they read on this console
+	print(1, 10, S("Write-only, raw reads"), FONT_LIGHT_GRAY, false);
+	LABEL(1, 11, "HOFS");
+	LABEL(1, 12, "VOFS");
+	LABEL(1, 13, "B2M");
+	LABEL(1, 14, "B2XY");
+	LABEL(1, 15, "B3M");
+	LABEL(1, 16, "B3XY");
+	LABEL(1, 17, "WINHV");
+	for (int i = 0; i < 4; i++) {
+		printHex(6 + i * 5, 11, REG(0x10 + i * 4), 2, FONT_WHITE, false); // BGxHOFS
+		printHex(6 + i * 5, 12, REG(0x12 + i * 4), 2, FONT_WHITE, false); // BGxVOFS
+		printHex(6 + i * 5, 13, REG(0x20 + i * 2), 2, FONT_WHITE, false); // BG2PA-PD
+		printHex(6 + i * 5, 15, REG(0x30 + i * 2), 2, FONT_WHITE, false); // BG3PA-PD
+		printHex(7 + i * 5, 17, REG(0x40 + i * 2), 2, FONT_WHITE, false); // WIN0H, WIN1H, WIN0V, WIN1V
+	}
+	printHex(6, 14, REG32(0x28), 4, FONT_WHITE, false); // BG2X
+	printHex(15, 14, REG32(0x2C), 4, FONT_WHITE, false); // BG2Y
+	printHex(6, 16, REG32(0x38), 4, FONT_WHITE, false); // BG3X
+	printHex(15, 16, REG32(0x3C), 4, FONT_WHITE, false); // BG3Y
+	LABEL(1, 18, "MOS");
+	printHex(6, 18, REG(0x4C), 2, FONT_WHITE, false); // MOSAIC
+	LABEL(12, 18, "BLDY");
+	printHex(17, 18, REG(0x54), 2, FONT_WHITE, false);
+
+	print(1, 22, S("B: back"), FONT_LIGHT_GRAY, false);
+
+	#undef REG32
+	#undef REG
+	#undef LABEL
+	#undef S
+
+	do {
+		waitKeys(KEY_B);
+	} while (!(KEYS & KEY_B));
+
+	// The key would also close the main menu if it's still down
+	do {
+		while (REG_VCOUNT != 191) mySwiDelay(100);
+		while (REG_VCOUNT == 191) mySwiDelay(100);
+	} while (KEYS & KEY_B);
+}
+#endif
+
 static void drawMainMenu(MenuItem *menuItems, int menuItemCount) {
 	clearScreen(false);
 
 	// Print labels
 	for(int i = 0; i < menuItemCount; i++) {
+		#ifndef B4DS
+		// Not translated, it's not part of the text file
+		const unsigned char *label = menuItems[i] == MENU_DUAL_INFO ? dualInfoLabel : igmText.menu[menuItems[i]];
+		#else
+		const unsigned char *label = igmText.menu[menuItems[i]];
+		#endif
 		if(igmText.rtl)
-			printRight(0x1D, i, igmText.menu[menuItems[i]], FONT_WHITE, false);
+			printRight(0x1D, i, label, FONT_WHITE, false);
 		else
-			print(2, i, igmText.menu[menuItems[i]], FONT_WHITE, false);
+			print(2, i, label, FONT_WHITE, false);
 	}
 
 	// Print info
@@ -635,12 +821,15 @@ static void drawMainMenu(MenuItem *menuItems, int menuItemCount) {
 
 	// Say what is missing from the sub screen of the last screenshot (English only)
 	if (subReasons) {
-		static unsigned char note[32];
-		static const char *const words[] = {"rotation", "windows", "mosaic", "effects"};
+		static unsigned char note[64];
+		static const char *const words[] = {"rotation", "windows", "mosaic", "effects", "hblank DMA"};
 		unsigned char *dst = note;
-		for (int i = 0; i < 4; i++) {
+		for (int i = 0; i < 5; i++) {
 			if (!(subReasons & BIT(i))) continue;
-			if (dst != note) *dst++ = ',';
+			if (dst != note) {
+				*dst++ = ',';
+				*dst++ = ' ';
+			}
 			for (const char *c = words[i]; *c; c++) *dst++ = *c;
 		}
 		*dst = 0;
@@ -648,10 +837,28 @@ static void drawMainMenu(MenuItem *menuItems, int menuItemCount) {
 		const unsigned char title[] = "Sub screen may be inexact:";
 		if (igmText.rtl) {
 			printRight(0x1E, 0x12, title, FONT_LIGHT_GRAY, false);
-			printRight(0x1E, 0x13, note, FONT_LIGHT_GRAY, false);
 		} else {
 			print(1, 0x12, title, FONT_LIGHT_GRAY, false);
+		}
+
+		// Wrap at the last space that leaves the line within 30 characters
+		int len = dst - note, split = len;
+		if (len > 30) {
+			for (int i = 30; i > 0; i--) {
+				if (note[i] == ' ') {
+					split = i;
+					break;
+				}
+			}
+		}
+		unsigned char *second = note + split + 1;
+		if (split < len) note[split] = 0;
+		if (igmText.rtl) {
+			printRight(0x1E, 0x13, note, FONT_LIGHT_GRAY, false);
+			if (split < len) printRight(0x1E, 0x14, second, FONT_LIGHT_GRAY, false);
+		} else {
 			print(1, 0x13, note, FONT_LIGHT_GRAY, false);
+			if (split < len) print(1, 0x14, second, FONT_LIGHT_GRAY, false);
 		}
 	}
 	#endif
@@ -1058,6 +1265,12 @@ u32 inGameMenu(s32 *mainScreen, u32 consoleModel, s32 *exceptionRegisters) {
 	subScreen.masterBright = masterBright;
 	subScreen.winin = *(vu16*)0x04001048;
 	subScreen.winout = *(vu16*)0x0400104A;
+	for (int i = 0; i < 4; i++) {
+		subScreen.dmaCnt[i] = *(vu16*)(0x040000BA + i * 12);
+	}
+	for (int i = 0; i < 0x30; i++) {
+		subRegs[i] = ((vu16*)0x04001010)[i];
+	}
 	subReasons = 0;
 	vramCBak = vramCCr;
 	vramHBak = vramHCr;
@@ -1098,12 +1311,16 @@ u32 inGameMenu(s32 *mainScreen, u32 consoleModel, s32 *exceptionRegisters) {
 	// Let ARM7 know the menu loaded
 	sharedAddr[5] = 0x59444552; // 'REDY'
 
-	MenuItem menuItems[8];
+	MenuItem menuItems[9];
 	int menuItemCount = 0;
 	if(!exception)
 		menuItems[menuItemCount++] = MENU_EXIT;
 	menuItems[menuItemCount++] = MENU_RESET;
 	menuItems[menuItemCount++] = MENU_SCREENSHOT;
+	#ifndef B4DS
+	if(!exception)
+		menuItems[menuItemCount++] = MENU_DUAL_INFO;
+	#endif
 	if(igmText.manualMaxLine > 0 && !exception)
 		menuItems[menuItemCount++] = MENU_MANUAL;
 	menuItems[menuItemCount++] = MENU_RAM_DUMP;
@@ -1175,6 +1392,11 @@ u32 inGameMenu(s32 *mainScreen, u32 consoleModel, s32 *exceptionRegisters) {
 				case MENU_SCREENSHOT:
 					screenshot();
 					break;
+				#ifndef B4DS
+				case MENU_DUAL_INFO:
+					dualInfoScreen();
+					break;
+				#endif
 				case MENU_MANUAL:
 					manual();
 					break;
@@ -1217,7 +1439,8 @@ u32 inGameMenu(s32 *mainScreen, u32 consoleModel, s32 *exceptionRegisters) {
 			// sharedAddr[1] = 0;
 			sharedAddr[4] = 0x54495845; // EXIT
 			while (sharedAddr[4] != 0) swiDelay(100);
-		} /* else if (KEYS & KEY_R && !exception) {
+		}
+		/* else if (KEYS & KEY_R && !exception) {
 			do {
 				while (REG_VCOUNT != 191) mySwiDelay(100);
 				while (REG_VCOUNT == 191) mySwiDelay(100);

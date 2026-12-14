@@ -580,37 +580,44 @@ static void load_conf(configuration* conf, const char* fn) {
 	conf->cleanDonorPath = strdup(config_file.fetch(romTid, "DONOR_NDS_PATH").c_str());
 }*/
 
-// Check screenshots.tar and count the screenshots in it. As the file is created empty, every
-// entry is either all zeros or a complete tar entry, and entries are filled in order.
-static bool verifyScreenshotTar(const char* path, u8* count) {
+// Reads the tar header at the start of an entry and the start of its BMP.
+// Gives 1 if they are all zeros, 0 if not and -1 if the file can't be read
+static int screenshotEntryEmpty(FILE *file, u32 offset, u8 *entry) {
+	if (fseek(file, offset, SEEK_SET) != 0 || fread(entry, 1, SCREENSHOT_TAR_HEADER_SIZE + 2, file) != SCREENSHOT_TAR_HEADER_SIZE + 2) {
+		return -1;
+	}
+	for (int x = 0; x < SCREENSHOT_TAR_HEADER_SIZE + 2; x++) {
+		if (entry[x] != 0) return 0;
+	}
+	return 1;
+}
+
+// Check screenshots.tar. As the file is created empty, it holds complete tar entries, one
+// after another, and then zeros. Gives how many of the slots the entries use, and how many
+// of the entries are of both screens (two slots).
+static bool verifyScreenshotTar(const char* path, u8* slotsUsed, u8* bothUsed) {
 	if (getFileSize(path) != SCREENSHOT_TAR_SIZE) return false;
 
 	FILE *file = fopen(path, "rb");
 	if (!file) return false;
 
 	bool ok = true;
-	int used = 0;
+	u32 offset = 0;
+	int slots = 0, both = 0, entries = 0;
 	u8 entry[SCREENSHOT_TAR_HEADER_SIZE + 2]; // Tar header and the start of the BMP
-	for (int i = 0; i < 50 && ok; i++) {
-		if (fseek(file, i * SCREENSHOT_ENTRY, SEEK_SET) != 0 || fread(entry, 1, sizeof(entry), file) != sizeof(entry)) {
+	while (ok && slots < SCREENSHOT_SLOTS) {
+		const int empty = screenshotEntryEmpty(file, offset, entry);
+		if (empty == 1) break;
+		if (empty == -1) {
 			ok = false;
 			break;
 		}
 
-		bool empty = true;
-		for (unsigned int x = 0; x < sizeof(entry); x++) {
-			if (entry[x] != 0) {
-				empty = false;
-				break;
-			}
-		}
-		if (empty) continue;
-
-		// An entry after an empty one means the file was written in another layout
-		char name[17];
-		snprintf(name, sizeof(name), "screenshot%02d.bmp", i + 1);
-		char size[12];
-		snprintf(size, sizeof(size), "%011o", SCREENSHOT_BMP_SIZE);
+		char name[20];
+		snprintf(name, sizeof(name), "screenshot%03d.bmp", entries + 1);
+		char sizeOne[12], sizeBoth[12];
+		snprintf(sizeOne, sizeof(sizeOne), "%011o", SCREENSHOT_BMP_SIZE_ONE);
+		snprintf(sizeBoth, sizeof(sizeBoth), "%011o", SCREENSHOT_BMP_SIZE_BOTH);
 
 		unsigned int sum = 0, stored = 0;
 		for (int x = 0; x < SCREENSHOT_TAR_HEADER_SIZE; x++) {
@@ -620,19 +627,44 @@ static bool verifyScreenshotTar(const char* path, u8* count) {
 			stored = (stored << 3) | (entry[x] - '0');
 		}
 
-		ok = used == i
-		  && memcmp(entry, name, 17) == 0 // Including the end of the string
-		  && memcmp(entry + 124, size, 12) == 0
+		const bool one = memcmp(entry + 124, sizeOne, 12) == 0;
+		const bool two = memcmp(entry + 124, sizeBoth, 12) == 0;
+		ok = (one || two)
+		  && memcmp(entry, name, strlen(name) + 1) == 0 // Including the end of the string
 		  && entry[156] == '0'
 		  && memcmp(entry + 257, "ustar", 5) == 0
 		  && stored == sum
-		  && entry[SCREENSHOT_TAR_HEADER_SIZE] == 'B' && entry[SCREENSHOT_TAR_HEADER_SIZE + 1] == 'M';
-		if (ok) used++;
+		  && entry[SCREENSHOT_TAR_HEADER_SIZE] == 'B' && entry[SCREENSHOT_TAR_HEADER_SIZE + 1] == 'M'
+		  && slots + (two ? 2 : 1) <= SCREENSHOT_SLOTS;
+		if (!ok) break;
+
+		slots += two ? 2 : 1;
+		offset += two ? SCREENSHOT_BOTH : SCREENSHOT_SLOT;
+		if (two) both++;
+		entries++;
+	}
+
+	// After the last entry there must only be zeros. Entries after an empty place mean that
+	// the file was written in another layout
+	for (u32 next = offset; ok && next + SCREENSHOT_SLOT <= SCREENSHOT_TAR_SIZE - 0x400; next += SCREENSHOT_SLOT) {
+		ok = screenshotEntryEmpty(file, next, entry) == 1;
 	}
 	fclose(file);
 
-	if (ok) *count = used;
+	if (ok) {
+		*slotsUsed = slots;
+		*bothUsed = both;
+	}
 	return ok;
+}
+
+// Name for an archive that is replaced: the same folder, ".tar" replaced with "-oldN.tar"
+static bool screenshotBackupName(const char* path, char* backup, size_t size) {
+	for (int i = 1; i < 100; i++) {
+		snprintf(backup, size, "%.*s-old%d.tar", (int)strlen(path) - 4, path, i);
+		if (access(backup, F_OK) != 0) return true;
+	}
+	return false;
 }
 
 // Create screenshots.tar at its full size, as nothing can be allocated in-game
@@ -640,12 +672,9 @@ static void createScreenshotTar(const char* path) {
 	// Keep screenshots of an archive that's not usable, if it was complete
 	if (getFileSize(path) >= 0x4BCC00) {
 		char backup[128];
-		for (int i = 1; i < 100; i++) {
-			// Same folder, ".tar" replaced with "-oldN.tar"
-			snprintf(backup, sizeof(backup), "%.*s-old%d.tar", (int)strlen(path) - 4, path, i);
-			if (access(backup, F_OK) != 0) break;
+		if (screenshotBackupName(path, backup, sizeof(backup))) {
+			rename(path, backup);
 		}
-		rename(path, backup);
 	}
 	remove(path);
 
@@ -1895,20 +1924,55 @@ int loadFromSD(configuration* conf, const char *bootstrapPath) {
 				screenshotPath = "fat:/_nds/nds-bootstrap/screenshots.tar";
 			}
 
-			if (!verifyScreenshotTar(screenshotPath.c_str(), &igmText->currentScreenshot)) {
+			u8 slotsUsed = 0, bothUsed = 0;
+			bool tarUsable = verifyScreenshotTar(screenshotPath.c_str(), &slotsUsed, &bothUsed);
+
+			// With less than a third of the slots free, keep the archive as it is and start a new one
+			char tarBackup[128];
+			bool tarFull = tarUsable
+			  && (SCREENSHOT_SLOTS - slotsUsed) * 3 < SCREENSHOT_SLOTS
+			  && screenshotBackupName(screenshotPath.c_str(), tarBackup, sizeof(tarBackup));
+
+			if (!tarUsable || tarFull) {
 				myConsoleDemoInit();
-				iprintf("Creating screenshots.tar\n");
+				if (tarFull) {
+					const char *backupName = strrchr(tarBackup, '/');
+					backupName = backupName ? backupName + 1 : tarBackup;
+					iprintf("Screenshots are almost full\n");
+					iprintf("(%d of %d slots free).\n\n", SCREENSHOT_SLOTS - slotsUsed, SCREENSHOT_SLOTS);
+					iprintf("Renaming screenshots.tar to\n%s\n", backupName);
+					iprintf("and creating a new one.\n\n");
+				} else {
+					iprintf("Creating screenshots.tar\n");
+				}
 				iprintf("Please wait...");
 
-				createScreenshotTar(screenshotPath.c_str());
+				if (tarFull && rename(screenshotPath.c_str(), tarBackup) != 0) {
+					// Nothing is lost, the full one is used
+					tarFull = false;
+					consoleClear();
+					iprintf("Could not rename\nscreenshots.tar.\n\nKeeping the full archive.");
+					for (int i = 0; i < 180; i++) swiWaitForVBlank();
+					consoleClear();
+				} else {
+					createScreenshotTar(screenshotPath.c_str());
 
-				consoleClear();
-				if (getFileSize(screenshotPath.c_str()) != SCREENSHOT_TAR_SIZE) {
-					iprintf("Failed to create screenshots.tar");
-					while (1) swiWaitForVBlank();
+					if (tarFull) {
+						// Leave the message long enough to be read
+						iprintf("\nDone.");
+						for (int i = 0; i < 120; i++) swiWaitForVBlank();
+					}
+					consoleClear();
+					if (getFileSize(screenshotPath.c_str()) != SCREENSHOT_TAR_SIZE) {
+						iprintf("Failed to create screenshots.tar");
+						while (1) swiWaitForVBlank();
+					}
+					slotsUsed = 0;
+					bothUsed = 0;
 				}
-				igmText->currentScreenshot = 0;
 			}
+			igmText->currentScreenshot = slotsUsed;
+			igmText->screenshotBoth = bothUsed;
 
 			cebin = fopen(pageFilePath.c_str(), "r+");
 			if (colorTable) {

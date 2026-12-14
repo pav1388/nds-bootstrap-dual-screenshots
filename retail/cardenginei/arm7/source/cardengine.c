@@ -988,21 +988,19 @@ void prepareScreenshot(void) {
 }
 
 void saveScreenshot(void) {
-	if (igmText->currentScreenshot >= 50) return;
+	// The menu says how many slots the screenshot takes: 1 for one screen, 2 for both
+	const u32 slots = sharedAddr[0];
 
+	if ((slots == 1 || slots == 2) && igmText->currentScreenshot + slots <= SCREENSHOT_SLOTS) {
 #ifdef TWLSDK
-	//bool doBak = ((valueBits & gameOnFlashcard) && (valueBits & b_dsiSD));
-	//if (doBak) bakSdData();
+		//bool doBak = ((valueBits & gameOnFlashcard) && (valueBits & b_dsiSD));
+		//if (doBak) bakSdData();
 #endif
-	//driveInitialize();
-	fileWrite((char*)INGAME_MENU_EXT_LOCATION, &screenshotFile, igmText->currentScreenshot * SCREENSHOT_ENTRY, SCREENSHOT_WRITE_SIZE);
-
-	// Skip until next blank slot
-	char magic;
-	do {
-		igmText->currentScreenshot++;
-		fileRead(&magic, &screenshotFile, 0x200 + (igmText->currentScreenshot * SCREENSHOT_ENTRY), 1);
-	} while(magic == 'B' && igmText->currentScreenshot < 50);
+		//driveInitialize();
+		fileWrite((char*)INGAME_MENU_EXT_LOCATION, &screenshotFile, SCREENSHOT_OFFSET(igmText->currentScreenshot, igmText->screenshotBoth), SCREENSHOT_WRITE_SIZE(slots));
+		igmText->currentScreenshot += slots;
+		if (slots == 2) igmText->screenshotBoth++;
+	}
 
 		fileRead((char*)INGAME_MENU_EXT_LOCATION, &pageFile, 0x540000, 0x40000);
 #ifdef TWLSDK
