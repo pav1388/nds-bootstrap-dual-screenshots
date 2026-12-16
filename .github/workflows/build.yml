@@ -15,7 +15,11 @@ on:
 jobs:
   build:
     runs-on: ubuntu-latest
-    container: devkitpro/devkitarm:20241104
+    container:
+      image: devkitpro/devkitarm:20241104
+      credentials:
+        username: ${{ secrets.DOCKERHUB_USERNAME }}
+        password: ${{ secrets.DOCKERHUB_TOKEN }}
     name: Build with Docker using devkitARM
     steps:
       - name: Checkout repo
