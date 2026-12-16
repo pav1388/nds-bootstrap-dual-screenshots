@@ -1,0 +1,31 @@
+#ifndef SHADOW_REGS_H
+#define SHADOW_REGS_H
+
+#include <nds/ndstypes.h>
+
+// Shadow copy of the write-only registers of the sub 2D engine (0x04001000-0x0400106F).
+//
+// The in-game menu picks a free MPU region (shadow.region) and maps the page 0x04001000 with it, then
+// the ARM9 cardengine makes that region read-only while the game runs. Every write the game does to
+// the sub engine faults, the exception handler decodes the store, does it for the game and keeps the
+// value here. Writes by DMA don't go through the MPU, so those are never seen.
+
+#define SHADOW_MAGIC       0x57444853 // 'SHDW'
+#define SHADOW_PAGE        0x04001000
+#define SHADOW_REG_COUNT   0x38       // Halfwords, up to 0x0400106F
+#define SHADOW_REGION      (SHADOW_PAGE | 0x17) // 4 KB, enabled
+
+#define SHADOW_OFF    0
+#define SHADOW_ON     1 // Asked for in the menu, trapping while the game runs
+#define SHADOW_FAILED 2 // The trap met a store it can't do and switched itself off
+#define SHADOW_LOST   3 // The game changed the permissions of the region
+
+typedef struct shadowRegs {
+	u32 magic;
+	u32 state;
+	u32 region;    // MPU region in use, 1-7
+	u32 seen[2];   // Bit n: reg[n] was written while trapping
+	u16 reg[SHADOW_REG_COUNT];
+} shadowRegs;
+
+#endif

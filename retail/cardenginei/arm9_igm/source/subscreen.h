@@ -17,6 +17,7 @@
 #define SUBSCREEN_EFFECT 8 // Fade amount (BLDY) and blend coefficients (BLDALPHA)
 #define SUBSCREEN_HBLANK 16 // A repeating HBlank DMA is running; it may change registers on every line
 // Scrolling of backgrounds can't be told apart from no scrolling, so it's not listed.
+// All of these only count when `written` doesn't have the registers.
 // HBlank DMA can't be tied to the sub engine (its destination is write-only), so it's a guess
 
 struct SubScreen {
@@ -26,6 +27,11 @@ struct SubScreen {
 	u16 bldcnt, bldalpha, masterBright;
 	u16 winin, winout;
 	u16 dmaCnt[4]; // Upper half of DMA0-3 control, which can be read
+
+	// What the game wrote to the registers that can't be read, as halfwords from 0x04001000,
+	// and which of them it did write (bit n for halfword n). NULL if not known
+	const u16 *written;
+	u32 writtenSeen[2];
 
 	// Memory
 	const u8 *bgVram, *objVram; // 128KB each
