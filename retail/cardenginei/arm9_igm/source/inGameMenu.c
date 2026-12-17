@@ -32,6 +32,13 @@ vu32 *address = (vu32*)0x02000000;
 static bool arm7Ram = false;
 static u8 arm7RamBak[0xC0];
 
+// Sub engine state at menu entry, restored on exit and used by screenshot()
+static u32 dispcnt;
+static u16 bg0cnt, bg1cnt, bg2cnt, bg3cnt;
+static u8 vramCCr, vramHCr;
+static u16 powercnt;
+static u16 masterBright;
+
 #ifndef B4DS
 static u16* vramBak = (u16*)INGAME_MENU_EXT_LOCATION+(0x18200/sizeof(u16));
 static u16* bmpBuffer = (u16*)INGAME_MENU_EXT_LOCATION;
@@ -863,18 +870,18 @@ u32 inGameMenu(s32 *mainScreen, u32 consoleModel, s32 *exceptionRegisters) {
 
 	u32 res = 0;
 
-	u32 dispcnt = REG_DISPCNT_SUB;
-	u16 bg0cnt = REG_BG0CNT_SUB;
-	u16 bg1cnt = REG_BG1CNT_SUB;
-	u16 bg2cnt = REG_BG2CNT_SUB;
-	u16 bg3cnt = REG_BG3CNT_SUB;
+	dispcnt = REG_DISPCNT_SUB;
+	bg0cnt = REG_BG0CNT_SUB;
+	bg1cnt = REG_BG1CNT_SUB;
+	bg2cnt = REG_BG2CNT_SUB;
+	bg3cnt = REG_BG3CNT_SUB;
 
-	u8 vramCCr = VRAM_C_CR;
-	u8 vramHCr = VRAM_H_CR;
+	vramCCr = VRAM_C_CR;
+	vramHCr = VRAM_H_CR;
 
-	u16 powercnt = REG_POWERCNT;
+	powercnt = REG_POWERCNT;
 
-	u16 masterBright = *(vu16*)0x0400106C;
+	masterBright = *(vu16*)0x0400106C;
 
 	REG_DISPCNT_SUB = MODE_0_2D | DISPLAY_BG3_ACTIVE;
 	REG_BG0CNT_SUB = 0;
