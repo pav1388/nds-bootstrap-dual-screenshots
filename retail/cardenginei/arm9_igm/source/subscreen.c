@@ -1,8 +1,9 @@
 // Software renderer for a single still frame of the sub 2D engine.
 //
-// Scroll registers, affine background parameters, window positions, mosaic size, BLDY and
-// BLDALPHA are write-only, so backgrounds are drawn unscrolled and without those effects.
-// Where one of them is known to matter, renderSubScreen reports it.
+// Scroll registers, affine background parameters, window positions, mosaic size and BLDY are
+// write-only. If the caller has what the game wrote to them they are used, if not backgrounds are
+// drawn unscrolled and without those effects, and where one of them is known to matter,
+// renderSubScreen reports it.
 
 #ifndef B4DS
 
@@ -22,7 +23,48 @@
 // Line buffers, in memory given by the caller as the menu has little room
 static u32 *top, *under, *objLine;
 static u8 *objPrio;
+static u8 winMask[256]; // Per pixel of the line: layers shown (bits 0-4), color effects (bit 5)
 static u32 inexact; // SUBSCREEN_* flags found while drawing
+
+// Write-only registers, by offset from 0x04001000
+#define R_HOFS(n) (0x10 + (n) * 4)
+#define R_BGPARAMS(n) ((n) == 2 ? 0x20 : 0x30) // PA PB PC PD, then X and Y as words
+#define R_WINH(w) (0x40 + (w) * 2)
+#define R_WINV(w) (0x44 + (w) * 2)
+#define R_MOSAIC 0x4C
+#define R_BLDY 0x54
+
+static inline bool known(const struct SubScreen *s, u32 offset) {
+	const u32 i = offset >> 1;
+	return s->written && (s->writtenSeen[i >> 5] & (1u << (i & 31)));
+}
+
+static inline u16 written16(const struct SubScreen *s, u32 offset) {
+	return known(s, offset) ? s->written[offset >> 1] : 0;
+}
+
+static inline s32 written32(const struct SubScreen *s, u32 offset) {
+	return written16(s, offset) | (written16(s, offset + 2) << 16);
+}
+
+// Whether the matrix and origin of an affine background are known
+static bool affineKnown(const struct SubScreen *s, int n) {
+	const u32 base = R_BGPARAMS(n);
+	for (u32 o = base; o < base + 0x10; o += 2) {
+		if (!known(s, o)) return false;
+	}
+	return true;
+}
+
+// Mosaic size of backgrounds, 1 if it's not on or not known
+static void bgMosaic(const struct SubScreen *s, int n, int *h, int *v) {
+	*h = *v = 1;
+	if ((s->bgcnt[n] & 0x40) && known(s, R_MOSAIC)) {
+		const u16 m = s->written[R_MOSAIC >> 1];
+		*h = (m & 15) + 1;
+		*v = ((m >> 4) & 15) + 1;
+	}
+}
 
 static inline u16 read16(const u8 *vram, u32 address) {
 	return *(const u16*)(vram + (address & 0x1FFFE));
@@ -44,16 +86,28 @@ static u32 color256(const struct SubScreen *s, int index, int bank, int slot) {
 static void textLine(const struct SubScreen *s, int n, int line) {
 	const u16 cnt = s->bgcnt[n];
 	const u32 chars = ((cnt >> 2) & 15) * 0x4000;
-	u32 screen = ((cnt >> 8) & 31) * 0x800;
+	const u32 screen = ((cnt >> 8) & 31) * 0x800;
 	const int slot = (n < 2 && (cnt & 0x2000)) ? n + 2 : n;
+	const int size = cnt >> 14; // Bit 0: 512 wide, bit 1: 512 high
 
-	// With no scrolling, only the first 256x256 block is visible
-	screen += (line >> 3) * 64;
+	const int hofs = written16(s, R_HOFS(n)) & 0x1FF, vofs = written16(s, R_HOFS(n) + 2) & 0x1FF;
+	int mh, mv;
+	bgMosaic(s, n, &mh, &mv);
+	int ly = 0;
+	while (ly + mv <= line) ly += mv;
+	const int py = (ly + vofs) & ((size & 2) ? 511 : 255);
 
+	int mx = 0, step = 0;
 	for (int x = 0; x < 256; x++) {
-		const u16 entry = read16(s->bgVram, screen + (x >> 3) * 2);
-		const int tx = (entry & 0x400) ? 7 - (x & 7) : x & 7;
-		const int ty = (entry & 0x800) ? 7 - (line & 7) : line & 7;
+		if (step == 0) mx = x;
+		if (++step >= mh) step = 0;
+		if (!(winMask[x] & BIT(n))) continue;
+
+		const int px = (mx + hofs) & ((size & 1) ? 511 : 255);
+		const int block = size == 1 ? px >> 8 : size == 2 ? py >> 8 : size == 3 ? (px >> 8) + ((py >> 8) << 1) : 0;
+		const u16 entry = read16(s->bgVram, screen + block * 0x800 + ((py & 255) >> 3) * 64 + ((px & 255) >> 3) * 2);
+		const int tx = (entry & 0x400) ? 7 - (px & 7) : px & 7;
+		const int ty = (entry & 0x800) ? 7 - (py & 7) : py & 7;
 		const int tile = entry & 0x3FF;
 		u32 color;
 		if (cnt & 0x80) {
@@ -67,7 +121,7 @@ static void textLine(const struct SubScreen *s, int n, int line) {
 	}
 }
 
-// Affine, extended and bitmap backgrounds, with an identity matrix
+// Affine, extended and bitmap backgrounds. With no known matrix it's the identity
 static void affineLine(const struct SubScreen *s, int n, int line, bool extended) {
 	const u16 cnt = s->bgcnt[n];
 	const int size = cnt >> 14;
@@ -83,17 +137,36 @@ static void affineLine(const struct SubScreen *s, int n, int line, bool extended
 		width = height = 128 << size;
 	}
 
-	int y = line;
-	if (y >= height) {
-		if (!(cnt & 0x2000)) return;
-		y &= height - 1;
+	int pa = 0x100, pb = 0, pc = 0, pd = 0x100;
+	s32 originX = 0, originY = 0;
+	if (affineKnown(s, n)) {
+		const u32 o = R_BGPARAMS(n);
+		pa = (s16)written16(s, o);
+		pb = (s16)written16(s, o + 2);
+		pc = (s16)written16(s, o + 4);
+		pd = (s16)written16(s, o + 6);
+		originX = written32(s, o + 8) << 4 >> 4; // 28 bits, signed
+		originY = written32(s, o + 12) << 4 >> 4;
 	}
 
+	int mh, mv;
+	bgMosaic(s, n, &mh, &mv);
+	int ly = 0;
+	while (ly + mv <= line) ly += mv;
+	// The position of the line's first pixel, 8 bits of fraction
+	const s32 startX = originX + pb * ly, startY = originY + pd * ly;
+
+	int mx = 0, step = 0;
 	for (int sx = 0; sx < 256; sx++) {
-		int x = sx;
-		if (x >= width) {
-			if (!(cnt & 0x2000)) break;
+		if (step == 0) mx = sx;
+		if (++step >= mh) step = 0;
+		if (!(winMask[sx] & BIT(n))) continue;
+
+		int x = (startX + pa * mx) >> 8, y = (startY + pc * mx) >> 8;
+		if (x < 0 || x >= width || y < 0 || y >= height) {
+			if (!(cnt & 0x2000)) continue;
 			x &= width - 1;
+			y &= height - 1;
 		}
 
 		u32 color;
@@ -164,7 +237,7 @@ static void spriteLine(const struct SubScreen *s, int line) {
 
 		for (int lx = 0; lx < boxW; lx++) {
 			const int sx = left + lx;
-			if (sx < 0 || sx >= 256 || objPrio[sx] <= prio) continue;
+			if (sx < 0 || sx >= 256 || objPrio[sx] <= prio || !(winMask[sx] & BIT(LAYER_OBJ))) continue;
 
 			int x, y;
 			if (affine) {
@@ -225,11 +298,27 @@ static int clamp16(int v) {
 }
 
 // Color effects, master brightness, then 555 BGR -> 565 RGB
-static u16 finish(const struct SubScreen *s, u32 pixel, u32 below) {
+static u16 finish(const struct SubScreen *s, int x, u32 pixel, u32 below) {
 	int r = pixel & 31, g = (pixel >> 5) & 31, b = (pixel >> 10) & 31;
 
+	const bool effects = winMask[x] & 0x20;
+
+	// Fading to white or black by BLDY, for the first targets
+	if (effects && ((s->bldcnt >> 6) & 3) >= 2 && (s->bldcnt & (pixel >> 16 & 0x3F)) && known(s, R_BLDY)) {
+		const int evy = clamp16(s->written[R_BLDY >> 1] & 31);
+		if (((s->bldcnt >> 6) & 3) == 2) {
+			r += ((31 - r) * evy) >> 4;
+			g += ((31 - g) * evy) >> 4;
+			b += ((31 - b) * evy) >> 4;
+		} else {
+			r -= (r * evy) >> 4;
+			g -= (g * evy) >> 4;
+			b -= (b * evy) >> 4;
+		}
+	}
+
 	// The layer below has to be a second target for any blending
-	if (s->bldcnt & ((below >> 16 & 0x3F) << 8)) {
+	if (effects && (s->bldcnt & ((below >> 16 & 0x3F) << 8))) {
 		int eva = -1, evb = 0;
 		if (pixel >> 25 & 0xF) {
 			eva = (pixel >> 25 & 0xF) + 1;
@@ -267,6 +356,24 @@ static u16 finish(const struct SubScreen *s, u32 pixel, u32 below) {
 	return (r << 11) | (g << 6) | b;
 }
 
+// Which layers show at each pixel of a line, with windows 0 and 1 (window 0 is above)
+static void windowLine(const struct SubScreen *s, int line) {
+	const u32 windows = (s->dispcnt >> 13) & 3;
+	for (int x = 0; x < 256; x++) {
+		winMask[x] = s->winout & 0x3F;
+	}
+	for (int w = 1; w >= 0; w--) {
+		if (!(windows & BIT(w))) continue;
+		const u16 h = s->written[R_WINH(w) >> 1], v = s->written[R_WINV(w) >> 1];
+		const int y1 = v >> 8, y2 = v & 255, x1 = h >> 8, x2 = h & 255;
+		if (y1 <= y2 ? (line < y1 || line >= y2) : (line < y1 && line >= y2)) continue;
+		const u8 inside = (s->winin >> (w * 8)) & 0x3F;
+		for (int x = 0; x < 256; x++) {
+			if (x1 <= x2 ? (x >= x1 && x < x2) : (x >= x1 || x < x2)) winMask[x] = inside;
+		}
+	}
+}
+
 u32 renderSubScreen(const struct SubScreen *s, u16 *dst) {
 	// Background types of modes 0-5: Text, Affine, Extended
 	static const char kinds[6][5] = {"TTTT", "TTTA", "TTAA", "TTTE", "TTAE", "TTEE"};
@@ -287,13 +394,14 @@ u32 renderSubScreen(const struct SubScreen *s, u16 *dst) {
 	}
 
 	// Backgrounds that are drawn wrong if they are seen: rotation and scaling can't be read
-	// and mosaic size neither. They only count if some pixel isn't covered by a layer above
+	// and mosaic size neither, unless the game was seen writing them. They only count if some
+	// pixel isn't covered by a layer above
 	// (checked below, once the layers are drawn)
 	u32 affineBgs = 0, mosaicBgs = 0, visibleBgs = 0;
 	for (int n = 0; n < 4 && mode <= 5; n++) {
 		if (!(s->dispcnt & (0x100 << n))) continue;
-		if (kinds[mode][n] != 'T') affineBgs |= BIT(n);
-		if (s->bgcnt[n] & 0x40) mosaicBgs |= BIT(n);
+		if (kinds[mode][n] != 'T' && !affineKnown(s, n)) affineBgs |= BIT(n);
+		if ((s->bgcnt[n] & 0x40) && !known(s, R_MOSAIC)) mosaicBgs |= BIT(n);
 	}
 	const u32 checkBgs = affineBgs | mosaicBgs;
 
@@ -301,17 +409,25 @@ u32 renderSubScreen(const struct SubScreen *s, u16 *dst) {
 	const u32 enabledLayers = (s->dispcnt >> 8) & 0x1F;
 
 	// A window only matters if it shows different layers than outside the windows, and only
-	// layers that are shown (and color effects if used) count.
+	// layers that are shown (and color effects if used) count. If the positions were seen
+	// they are used, if not they're ignored. The window of sprites is not done.
 	// If WININ and WINOUT read as zero they can't be trusted either
 	const u32 windows = (s->dispcnt >> 13) & 7;
+	bool useWindows = false;
 	if (windows) {
 		const u32 compared = enabledLayers | ((s->bldcnt & 0xC0) ? 0x20 : 0); // Bit 5: color effects
 		const u32 outside = s->winout & compared;
+		bool positions = true;
+		for (int w = 0; w < 2; w++) {
+			if ((windows & BIT(w)) && !(known(s, R_WINH(w)) && known(s, R_WINV(w)))) positions = false;
+		}
 		if ((!s->winin && !s->winout)
-		 || ((windows & 1) && (s->winin & compared) != outside)
-		 || ((windows & 2) && ((s->winin >> 8) & compared) != outside)
-		 || ((windows & 4) && ((s->winout >> 8) & compared) != outside))
+		 || ((windows & 4) && ((s->winout >> 8) & compared) != outside)) {
 			inexact |= SUBSCREEN_WINDOW;
+		} else if (((windows & 1) && (s->winin & compared) != outside)
+		        || ((windows & 2) && ((s->winin >> 8) & compared) != outside)) {
+			if (positions) useWindows = true; else inexact |= SUBSCREEN_WINDOW;
+		}
 	}
 
 	// A DMA started by HBlank that repeats may be rewriting registers every line.
@@ -321,8 +437,13 @@ u32 renderSubScreen(const struct SubScreen *s, u16 *dst) {
 			inexact |= SUBSCREEN_HBLANK;
 	}
 
-	// Fading by BLDY, which can't be read, of layers that are shown (the backdrop always is)
-	if (((s->bldcnt >> 6) & 3) >= 2 && (s->bldcnt & (enabledLayers | BIT(LAYER_BACKDROP)))) inexact |= SUBSCREEN_EFFECT;
+	// Fading by BLDY, which can't be read, of layers that are shown (the backdrop always is),
+	// if the game wasn't seen writing it
+	if (((s->bldcnt >> 6) & 3) >= 2 && (s->bldcnt & (enabledLayers | BIT(LAYER_BACKDROP))) && !known(s, R_BLDY)) inexact |= SUBSCREEN_EFFECT;
+
+	for (int x = 0; x < 256; x++) {
+		winMask[x] = 0x3F; // Everything shows, unless windowLine says otherwise
+	}
 
 	for (int line = 0; line < 192; line++) {
 		const u32 backdrop = (s->bgPal[0] & 0x7FFF) | LAYER(LAYER_BACKDROP);
@@ -330,6 +451,7 @@ u32 renderSubScreen(const struct SubScreen *s, u16 *dst) {
 			top[x] = backdrop;
 			under[x] = 0; // No layer
 		}
+		if (useWindows) windowLine(s, line);
 		spriteLine(s, line);
 
 		// Back to front, so the two topmost pixels remain
@@ -371,7 +493,7 @@ u32 renderSubScreen(const struct SubScreen *s, u16 *dst) {
 
 		u16 *out = dst + (191 - line) * 256;
 		for (int x = 0; x < 256; x++) {
-			out[x] = finish(s, top[x], under[x]);
+			out[x] = finish(s, x, top[x], under[x]);
 		}
 	}
 

@@ -13,6 +13,7 @@
 #include "cardengine_header_arm9.h"
 #include "nds_header.h"
 #include "screenshot.h"
+#include "shadow_regs.h"
 #include "subscreen.h"
 #include "tonccpy.h"
 
@@ -41,7 +42,10 @@ static u32 subReasons; // SUBSCREEN_* flags of the last screenshot
 #define SHOT_MAIN 1
 #define SHOT_SUB  2
 static u8 screenshotMode; // SHOT_BOTH is 0, so it's the default
-static u16 subRegs[0x30]; // Raw reads of 0x04001010-0x0400106E, for the registers screen
+static shadowRegs *shadow; // Resident shadow of the sub engine registers, if this build has one
+static u32 dumpRegion; // A free MPU region the dump could use, 0 if there isn't one
+static u8 regionGone; // The region register isn't what the menu set, and not only its permissions
+static u32 dumpStopped; // Why the dump had stopped when the menu opened (SHADOW_FAILED or SHADOW_LOST), else 0
 #endif
 
 // For RAM viewer, global so it's persistant
@@ -712,84 +716,85 @@ static void drawCursor(u8 line) {
 }
 
 #ifndef B4DS
-static const unsigned char dualInfoLabel[] = "dual-shots v0.2.2 (debug reg)";
+// The dump of the sub engine registers, see shadow_regs.h. The menu owns the MPU region: it finds a free one,
+// sets it up and gives it back. The ARM9 cardengine only switches it between read-only and read/write
+static void getRegions(u32 *r) {
+	#define GET(n) asm volatile("mrc p15, 0, %0, c6, c" #n ", 0" : "=r"(r[n]))
+	GET(0); GET(1); GET(2); GET(3); GET(4); GET(5); GET(6); GET(7);
+	#undef GET
+}
 
-// Sub engine registers as the game left them, to see what the sub screen of a screenshot relies on
-static void dualInfoScreen(void) {
-	#define S(str) ((const unsigned char *)(str))
-	#define LABEL(x, y, str) print(x, y, S(str), FONT_LIGHT_BLUE, false)
-	#define REG(off) subRegs[((off) - 0x10) / 2]
-	#define REG32(off) ((u32)REG(off) | ((u32)REG((off) + 2) << 16))
+static void setRegion(u32 n, u32 v) {
+	#define SET(n) case n: asm volatile("mcr p15, 0, %0, c6, c" #n ", 0" :: "r"(v)); break
+	switch (n) { SET(1); SET(2); SET(3); SET(4); SET(5); SET(6); SET(7); }
+	#undef SET
+}
 
-	clearScreen(false);
-	print(1, 0, dualInfoLabel, FONT_WHITE, false);
-	print(1, 1, S("Registers when the menu opened"), FONT_LIGHT_GRAY, false);
+// Looks at the MPU as the menu opens: gives back the region of a dump that has stopped, notes one the game
+// took away, and finds the free region that goes over the I/O one (higher numbers win)
+static void checkRegions(void) {
+	u32 r[8];
+	getRegions(r);
+	regionGone = 0;
 
-	// Registers that can be read back
-	LABEL(1, 3, "DISPCNT");
-	printHex(9, 3, subScreen.dispcnt, 4, FONT_WHITE, false);
-	for (int i = 0; i < 4; i++) {
-		const int x = (i & 1) ? 12 : 1, y = 4 + (i >> 1);
-		printChar(x, y, 'B', FONT_LIGHT_BLUE, false);
-		printChar(x + 1, y, 'G', FONT_LIGHT_BLUE, false);
-		printChar(x + 2, y, '0' + i, FONT_LIGHT_BLUE, false);
-		printHex(x + 4, y, subScreen.bgcnt[i], 2, FONT_WHITE, false);
-	}
-	LABEL(1, 6, "BLDC");
-	printHex(6, 6, subScreen.bldcnt, 2, FONT_WHITE, false);
-	LABEL(12, 6, "BLDA");
-	printHex(17, 6, subScreen.bldalpha, 2, FONT_WHITE, false);
-	LABEL(1, 7, "MBRI");
-	printHex(6, 7, subScreen.masterBright, 2, FONT_WHITE, false);
-	LABEL(12, 7, "WIN");
-	printHex(16, 7, subScreen.winin, 2, FONT_WHITE, false);
-	printHex(21, 7, subScreen.winout, 2, FONT_WHITE, false);
-	LABEL(1, 8, "DMA");
-	for (int i = 0; i < 4; i++) {
-		printHex(5 + i * 5, 8, subScreen.dmaCnt[i], 2, FONT_WHITE, false);
+	const u32 k = shadow->region & 7;
+	const bool ours = k && r[k] == SHADOW_REGION;
+	if (ours && shadow->state != SHADOW_ON) {
+		setRegion(k, 0);
+		r[k] = 0;
+	} else if (!ours && shadow->state == SHADOW_ON) {
+		shadow->state = SHADOW_LOST;
+		regionGone = 1;
 	}
 
-	// Registers that are write-only according to the documentation, as they read on this console
-	print(1, 10, S("Write-only, raw reads"), FONT_LIGHT_GRAY, false);
-	LABEL(1, 11, "HOFS");
-	LABEL(1, 12, "VOFS");
-	LABEL(1, 13, "B2M");
-	LABEL(1, 14, "B2XY");
-	LABEL(1, 15, "B3M");
-	LABEL(1, 16, "B3XY");
-	LABEL(1, 17, "WINHV");
-	for (int i = 0; i < 4; i++) {
-		printHex(6 + i * 5, 11, REG(0x10 + i * 4), 2, FONT_WHITE, false); // BGxHOFS
-		printHex(6 + i * 5, 12, REG(0x12 + i * 4), 2, FONT_WHITE, false); // BGxVOFS
-		printHex(6 + i * 5, 13, REG(0x20 + i * 2), 2, FONT_WHITE, false); // BG2PA-PD
-		printHex(6 + i * 5, 15, REG(0x30 + i * 2), 2, FONT_WHITE, false); // BG3PA-PD
-		printHex(7 + i * 5, 17, REG(0x40 + i * 2), 2, FONT_WHITE, false); // WIN0H, WIN1H, WIN0V, WIN1V
+	u32 io = 0; // The highest region that has the page
+	for (u32 i = 0; i < 8; i++) {
+		const u32 size = (r[i] >> 1) & 31;
+		if ((r[i] & 1) && (size == 31 || !((SHADOW_PAGE ^ r[i]) >> (size + 1)))) io = i;
 	}
-	printHex(6, 14, REG32(0x28), 4, FONT_WHITE, false); // BG2X
-	printHex(15, 14, REG32(0x2C), 4, FONT_WHITE, false); // BG2Y
-	printHex(6, 16, REG32(0x38), 4, FONT_WHITE, false); // BG3X
-	printHex(15, 16, REG32(0x3C), 4, FONT_WHITE, false); // BG3Y
-	LABEL(1, 18, "MOS");
-	printHex(6, 18, REG(0x4C), 2, FONT_WHITE, false); // MOSAIC
-	LABEL(12, 18, "BLDY");
-	printHex(17, 18, REG(0x54), 2, FONT_WHITE, false);
+	dumpRegion = 0;
+	for (u32 i = io + 1; i < 8; i++) {
+		if (!(r[i] & 1)) {
+			dumpRegion = i;
+			break;
+		}
+	}
+}
 
-	print(1, 22, S("B: back"), FONT_LIGHT_GRAY, false);
+static void startDump(void) {
+	const u32 k = dumpRegion;
+	if (!k) return;
 
-	#undef REG32
-	#undef REG
-	#undef LABEL
-	#undef S
+	// Like the I/O region: not cached, not buffered, access for the game. The cardengine makes it read-only
+	// when the menu closes. The attributes of a region that's off don't matter to the game, so these stay
+	u32 v;
+	asm volatile("mrc p15, 0, %0, c5, c0, 2" : "=r"(v));
+	asm volatile("mcr p15, 0, %0, c5, c0, 2" :: "r"((v & ~(15u << k * 4)) | (1u << k * 4)));
+	asm volatile("mrc p15, 0, %0, c2, c0, 0" : "=r"(v));
+	asm volatile("mcr p15, 0, %0, c2, c0, 0" :: "r"(v & ~(1u << k)));
+	asm volatile("mrc p15, 0, %0, c3, c0, 0" : "=r"(v));
+	asm volatile("mcr p15, 0, %0, c3, c0, 0" :: "r"(v & ~(1u << k)));
+	setRegion(k, SHADOW_REGION);
 
-	do {
-		waitKeys(KEY_B);
-	} while (!(KEYS & KEY_B));
+	toncset(shadow->reg, 0, sizeof(shadow->reg));
+	shadow->seen[0] = shadow->seen[1] = 0;
+	shadow->region = k;
+	shadow->state = SHADOW_ON;
+}
 
-	// The key would also close the main menu if it's still down
-	do {
-		while (REG_VCOUNT != 191) mySwiDelay(100);
-		while (REG_VCOUNT == 191) mySwiDelay(100);
-	} while (KEYS & KEY_B);
+static void toggleDump(void) {
+	dumpStopped = 0;
+	if (shadow->state == SHADOW_ON) {
+		shadow->state = SHADOW_OFF;
+		checkRegions(); // Gives the region back
+	} else {
+		startDump();
+	}
+}
+
+static const unsigned char *dumpLabel(void) {
+	return (const unsigned char *)(shadow->state == SHADOW_OFF ? "dual-shots v0.5 - dump OFF" :
+		shadow->state == SHADOW_ON ? "dual-shots v0.5 - dump ON" : "dual-shots v0.5 - dump STOPPED");
 }
 #endif
 
@@ -800,7 +805,7 @@ static void drawMainMenu(MenuItem *menuItems, int menuItemCount) {
 	for(int i = 0; i < menuItemCount; i++) {
 		#ifndef B4DS
 		// Not translated, it's not part of the text file
-		const unsigned char *label = menuItems[i] == MENU_DUAL_INFO ? dualInfoLabel : igmText.menu[menuItems[i]];
+		const unsigned char *label = menuItems[i] == MENU_DUMP ? dumpLabel() : igmText.menu[menuItems[i]];
 		#else
 		const unsigned char *label = igmText.menu[menuItems[i]];
 		#endif
@@ -819,47 +824,52 @@ static void drawMainMenu(MenuItem *menuItems, int menuItemCount) {
 	printChar(0x20 - 5, 0x18 - 2, '\2', FONT_LIGHT_BLUE, false);
 	printChar(0x20 - 2, 0x18 - 2, '\7', FONT_LIGHT_BLUE, false);
 
-	// Say what is missing from the sub screen of the last screenshot (English only)
+	// Say what may be missing from the sub screen of the last screenshot, with the first letter of each
+	// reason: Rotation, Windows, Mosaic, Effects, Hblank DMA (English only). And where to look for more
+	static const char line1[] = "Sub-screen may differ: ";
+	unsigned char note[sizeof(line1) + 10];
+	unsigned char *dst = note;
+	const char *hint = NULL;
 	if (subReasons) {
-		static unsigned char note[64];
-		static const char *const words[] = {"rotation", "windows", "mosaic", "effects", "hblank DMA"};
-		unsigned char *dst = note;
+		for (const char *c = line1; *c; c++) *dst++ = *c;
+		const unsigned char *list = dst;
 		for (int i = 0; i < 5; i++) {
 			if (!(subReasons & BIT(i))) continue;
-			if (dst != note) {
-				*dst++ = ',';
-				*dst++ = ' ';
-			}
-			for (const char *c = words[i]; *c; c++) *dst++ = *c;
+			if (dst != list) *dst++ = ',';
+			*dst++ = "RWMEH"[i];
 		}
-		*dst = 0;
+		// Only the dump can tell about the rest, DMA writes don't go through it
+		if (shadow && !exceptionPalette && shadow->state != SHADOW_ON && (subReasons & ~SUBSCREEN_HBLANK)) {
+			hint = "Turn dump ON, then retake shot";
+		}
+	}
+	*dst = 0;
+	if (shadow && !exceptionPalette && shadow->state == SHADOW_OFF && !dumpRegion) {
+		hint = "No free MPU region for dump";
+	}
 
-		const unsigned char title[] = "Sub screen may be inexact:";
-		if (igmText.rtl) {
-			printRight(0x1E, 0x12, title, FONT_LIGHT_GRAY, false);
+	// A dump the game stopped (it's started again when the menu opens, if there is a region), and what stopped it
+	if (dumpStopped && shadow) {
+		const char *what = shadow->state == SHADOW_ON ? "Dump restarted: " : "Dump stopped: ";
+		print(1, 0x14, (const unsigned char*)what, FONT_LIGHT_GRAY, false);
+		if (dumpStopped == SHADOW_LOST) {
+			print(1 + (shadow->state == SHADOW_ON ? 16 : 14), 0x14, (const unsigned char*)(regionGone ? "region gone" : "perms changed"), FONT_LIGHT_GRAY, false);
 		} else {
-			print(1, 0x12, title, FONT_LIGHT_GRAY, false);
+			print(1 + (shadow->state == SHADOW_ON ? 16 : 14), 0x14, (const unsigned char*)"bad store", FONT_LIGHT_GRAY, false);
+			print(1, 0x15, (const unsigned char*)"pc", FONT_LIGHT_BLUE, false);
+			printHex(4, 0x15, shadow->failPc, 4, FONT_WHITE, false);
+			print(14, 0x15, (const unsigned char*)"ins", FONT_LIGHT_BLUE, false);
+			printHex(18, 0x15, shadow->failIns, 4, FONT_WHITE, false);
 		}
+	}
 
-		// Wrap at the last space that leaves the line within 30 characters
-		int len = dst - note, split = len;
-		if (len > 30) {
-			for (int i = 30; i > 0; i--) {
-				if (note[i] == ' ') {
-					split = i;
-					break;
-				}
-			}
-		}
-		unsigned char *second = note + split + 1;
-		if (split < len) note[split] = 0;
-		if (igmText.rtl) {
-			printRight(0x1E, 0x13, note, FONT_LIGHT_GRAY, false);
-			if (split < len) printRight(0x1E, 0x14, second, FONT_LIGHT_GRAY, false);
-		} else {
-			print(1, 0x13, note, FONT_LIGHT_GRAY, false);
-			if (split < len) print(1, 0x14, second, FONT_LIGHT_GRAY, false);
-		}
+	const int x = dst - note > 31 ? 0 : 1; // Fits the screen even with all five
+	if (igmText.rtl) {
+		if (subReasons) printRight(0x1F - x, 0x12, note, FONT_LIGHT_GRAY, false);
+		if (hint) printRight(0x1E, 0x13, (const unsigned char*)hint, FONT_LIGHT_GRAY, false);
+	} else {
+		if (subReasons) print(x, 0x12, note, FONT_LIGHT_GRAY, false);
+		if (hint) print(1, 0x13, (const unsigned char*)hint, FONT_LIGHT_GRAY, false);
 	}
 	#endif
 }
@@ -1226,7 +1236,7 @@ static void ramViewer(void) {
 	(*revertMpu)();
 }
 
-u32 inGameMenu(s32 *mainScreen, u32 consoleModel, s32 *exceptionRegisters) {
+u32 inGameMenu(s32 *mainScreen, u32 consoleModel, s32 *exceptionRegisters, shadowRegs *shadowPtr) {
 	// If we were given exception registers, then we're handling an exception
 	bool exception = (exceptionRegisters != 0);
 
@@ -1235,6 +1245,20 @@ u32 inGameMenu(s32 *mainScreen, u32 consoleModel, s32 *exceptionRegisters) {
 	if (!ce9Set) {
 		ce9 = (cardengineArm9*)consoleModel;
 		ce9Set = true;
+	}
+	#endif
+
+	#ifndef B4DS
+	// Builds that can't pass the shadow leave r3 as it was, so make sure it's really it before reading
+	shadow = NULL;
+	dumpStopped = 0;
+	if (((u32)shadowPtr >> 24) == 0x02 && !((u32)shadowPtr & 3) && shadowPtr->magic == SHADOW_MAGIC) {
+		shadow = shadowPtr;
+		checkRegions();
+		// The user asked for the dump and it stopped, so start it again. The values it had are from before
+		// the game changed something and aren't to be trusted, so it begins empty
+		dumpStopped = (!exception && (shadow->state == SHADOW_FAILED || shadow->state == SHADOW_LOST)) ? shadow->state : 0;
+		if (dumpStopped) startDump();
 	}
 	#endif
 
@@ -1263,13 +1287,18 @@ u32 inGameMenu(s32 *mainScreen, u32 consoleModel, s32 *exceptionRegisters) {
 	subScreen.bldcnt = REG_BLDCNT_SUB;
 	subScreen.bldalpha = REG_BLDALPHA_SUB;
 	subScreen.masterBright = masterBright;
+	// What the game was seen writing to the registers that can't be read, if the trap has been on since
+	subScreen.written = NULL;
+	subScreen.writtenSeen[0] = subScreen.writtenSeen[1] = 0;
+	if (shadow && shadow->state == SHADOW_ON) {
+		subScreen.written = shadow->reg;
+		subScreen.writtenSeen[0] = shadow->seen[0];
+		subScreen.writtenSeen[1] = shadow->seen[1];
+	}
 	subScreen.winin = *(vu16*)0x04001048;
 	subScreen.winout = *(vu16*)0x0400104A;
 	for (int i = 0; i < 4; i++) {
 		subScreen.dmaCnt[i] = *(vu16*)(0x040000BA + i * 12);
-	}
-	for (int i = 0; i < 0x30; i++) {
-		subRegs[i] = ((vu16*)0x04001010)[i];
 	}
 	subReasons = 0;
 	vramCBak = vramCCr;
@@ -1318,8 +1347,8 @@ u32 inGameMenu(s32 *mainScreen, u32 consoleModel, s32 *exceptionRegisters) {
 	menuItems[menuItemCount++] = MENU_RESET;
 	menuItems[menuItemCount++] = MENU_SCREENSHOT;
 	#ifndef B4DS
-	if(!exception)
-		menuItems[menuItemCount++] = MENU_DUAL_INFO;
+	if(!exception && shadow && (shadow->state != SHADOW_OFF || dumpRegion))
+		menuItems[menuItemCount++] = MENU_DUMP;
 	#endif
 	if(igmText.manualMaxLine > 0 && !exception)
 		menuItems[menuItemCount++] = MENU_MANUAL;
@@ -1393,8 +1422,8 @@ u32 inGameMenu(s32 *mainScreen, u32 consoleModel, s32 *exceptionRegisters) {
 					screenshot();
 					break;
 				#ifndef B4DS
-				case MENU_DUAL_INFO:
-					dualInfoScreen();
+				case MENU_DUMP:
+					toggleDump();
 					break;
 				#endif
 				case MENU_MANUAL:
