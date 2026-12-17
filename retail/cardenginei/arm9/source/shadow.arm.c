@@ -16,15 +16,6 @@ u32 shadowPerm(u32 region, u32 perm) {
 	return (v >> shift) & 15;
 }
 
-// Region register 1-7
-u32 shadowGetRegion(u32 n) {
-	u32 v = 0;
-	#define GET(i) case i: asm volatile("mrc p15, 0, %0, c6, c" #i ", 0" : "=r"(v)); break
-	switch (n) { GET(1); GET(2); GET(3); GET(4); GET(5); GET(6); GET(7); }
-	#undef GET
-	return v;
-}
-
 // BIOS reads its exception stack with the MPU off, so what was changed in the cache has to get to memory
 void shadowCleanDc(u32 addr) {
 	asm volatile("mcr p15, 0, %0, c7, c10, 1" :: "r"(addr));

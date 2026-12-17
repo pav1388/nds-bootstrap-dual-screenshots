@@ -44,13 +44,12 @@
 extern shadowRegs shadowData;
 extern void shadowEnter(void);
 extern void shadowLeave(void);
-extern void shadowRearm(void);
+extern void shadowStop(void);
 extern u32 shadowDperm(u32 perms);
 #define SHADOW_PTR (&shadowData)
 #else
 #define shadowEnter()
 #define shadowLeave()
-#define shadowRearm()
 #define shadowDperm(perms) (perms)
 #define SHADOW_PTR 0
 #endif
@@ -790,7 +789,6 @@ static inline void applyColorLut(bool processExtPalettes) {
 
 void cardRead(u32* cacheStruct, u8* dst0, u32 src0, u32 len0) {
 	//nocashMessage("\narm9 cardRead\n");
-	shadowRearm(); // Games load when they change scenes, and may have changed the MPU
 	#ifdef TWLSDK
 	u32 src = src0;
 	u8* dst = dst0;
@@ -1750,7 +1748,6 @@ u32 myIrqEnable(u32 irq) {
 	#else
 
 	int oldIME = enterCriticalSection();
-	shadowRearm();
 
 	#ifdef TWLSDK
 	if (!(ce9->valueBits & dsiBios) && *(u32*)0x02F70000 == 0xEA00002E) {

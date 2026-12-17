@@ -172,7 +172,14 @@ void initialize(void) {
 
 extern void resetMpu(void);
 
+#if !defined(DLDI) && !defined(GSDD) && !defined(B4DS)
+extern void shadowStop(void);
+#else
+#define shadowStop()
+#endif
+
 void reset(u32 param, u32 tid2) {
+	shadowStop(); // The sub-screen dump is off from here, this runs from the IPC interrupt too
 	sysSetCardOwner(false);	// Give Slot-1 access to arm7
 #ifndef TWLSDK
 	const u32 resetParams = ((ce9->valueBits & isSdk5) ? RESET_PARAM_SDK5 : RESET_PARAM);

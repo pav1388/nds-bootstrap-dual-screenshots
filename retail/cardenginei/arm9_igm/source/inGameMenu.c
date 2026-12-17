@@ -859,16 +859,13 @@ static void drawMainMenu(MenuItem *menuItems, int menuItemCount) {
 			printHex(18, 0x15, shadow->failIns, 4, FONT_WHITE, false);
 		}
 	} else if (shadow && shadow->state == SHADOW_ON) {
-		// Shows that the dump is alive: how many registers it has caught since it was (re)armed, and how
-		// many times the cardengine had to arm it again because the game had undone it
+		// Shows that the dump is alive: how many different registers it has caught
 		u32 seen = 0;
 		for (u32 i = 0; i < 2; i++) {
 			for (u32 v = shadow->seen[i]; v; v &= v - 1) seen++;
 		}
 		print(1, 0x14, (const unsigned char*)"Regs seen", FONT_LIGHT_BLUE, false);
 		printDec(11, 0x14, seen, 2, FONT_WHITE, false);
-		print(15, 0x14, (const unsigned char*)"Re-armed", FONT_LIGHT_BLUE, false);
-		printDec(24, 0x14, shadow->rearms > 999 ? 999 : shadow->rearms, 3, FONT_WHITE, false);
 	}
 
 	const int x = dst - note > 31 ? 0 : 1; // Fits the screen even with all five

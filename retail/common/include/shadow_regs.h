@@ -10,9 +10,8 @@
 // the sub engine faults, the exception handler decodes the store, does it for the game and keeps the
 // value here. Writes by DMA don't go through the MPU, so those are never seen.
 //
-// Games write the permission register of the MPU as a whole now and then, which makes the region read/write
-// again and nothing faults. The cardengine looks for that whenever the game calls into it (shadowRearm).
-// What was written in between is unknown, so what was seen until then is forgotten.
+// The cardengine writes the permission register as a whole itself (debugRamMpuFix), it keeps the
+// region's permissions in that (shadowDperm).
 
 #define SHADOW_MAGIC       0x57444853 // 'SHDW'
 #define SHADOW_PAGE        0x04001000
@@ -30,7 +29,6 @@ typedef struct shadowRegs {
 	u32 region;    // MPU region in use, 1-7
 	u32 failPc;    // The last store that could not be done, and what it was
 	u32 failIns;
-	u32 rearms;    // Times the game had switched the trap off by writing the permissions, and it was switched on again
 	u32 seen[2];   // Bit n: reg[n] was written while trapping
 	u16 reg[SHADOW_REG_COUNT];
 } shadowRegs;

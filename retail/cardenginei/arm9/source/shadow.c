@@ -25,7 +25,6 @@ extern u32 exceptionRegisters[16]; // r0-r14 of the game, then the aborted instr
 extern u32 exceptionAddr;          // BIOS exception stack: SPSR, r12, lr
 
 extern u32 shadowPerm(u32 region, u32 perm);
-extern u32 shadowGetRegion(u32 n);
 extern u32 shadowGetCpsr(void);
 extern void shadowCleanDc(u32 addr);
 
@@ -226,22 +225,7 @@ u32 shadowTrap(void) {
 	return 1;
 }
 
-// The game may have written the permissions of the MPU as a whole, which switches the trap off. If the region is
-// still ours, switch it on again. What the game wrote while it wasn't trapping is lost, so forget what was seen
-// (they would be the values of an earlier scene). If the region is gone, the game uses it for something else
 static bool menuOpen; // The trap is off on purpose
-void shadowRearm(void) {
-	if (menuOpen || shadowData.state != SHADOW_ON) return;
-	const u32 region = shadowData.region;
-	if (shadowPerm(region, 16) == PERM_RO) return;
-	if (shadowGetRegion(region) != SHADOW_REGION) {
-		shadowData.state = SHADOW_LOST;
-		return;
-	}
-	shadowData.seen[0] = shadowData.seen[1] = 0;
-	shadowData.rearms++;
-	shadowPerm(region, PERM_RO);
-}
 
 // A permission register value that someone is about to write for the whole MPU, with the trap's region as it is now
 u32 shadowDperm(u32 perms) {
@@ -252,9 +236,16 @@ u32 shadowDperm(u32 perms) {
 
 // The menu is going to open (or the game crashed): the trap must be off, the menu writes to the sub engine too
 void shadowEnter(void) {
-	shadowRearm(); // So that what the game did is noted, the menu may start from it
 	menuOpen = true;
 	if (shadowData.state == SHADOW_ON) shadowPerm(shadowData.region, PERM_RW);
+}
+
+// The console is going to reset or quit, the code for that writes to the sub engine (from an interrupt, too)
+void shadowStop(void) {
+	if (shadowData.state == SHADOW_ON) {
+		shadowPerm(shadowData.region, PERM_RW);
+		shadowData.state = SHADOW_OFF;
+	}
 }
 
 // The menu closed: trap again if it was asked for
