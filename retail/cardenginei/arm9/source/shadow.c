@@ -243,6 +243,13 @@ void shadowRearm(void) {
 	shadowPerm(region, PERM_RO);
 }
 
+// A permission register value that someone is about to write for the whole MPU, with the trap's region as it is now
+u32 shadowDperm(u32 perms) {
+	if (shadowData.state != SHADOW_ON) return perms;
+	const u32 shift = shadowData.region * 4;
+	return (perms & ~(0xFu << shift)) | ((menuOpen ? PERM_RW : PERM_RO) << shift);
+}
+
 // The menu is going to open (or the game crashed): the trap must be off, the menu writes to the sub engine too
 void shadowEnter(void) {
 	shadowRearm(); // So that what the game did is noted, the menu may start from it

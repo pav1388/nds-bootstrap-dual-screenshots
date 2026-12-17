@@ -10,9 +10,9 @@ void setLowVectors(void) {
 }
 #else
 // Required for proper access to the extra DSi RAM
-void debugRamMpuFix() {
-	//asm("MOV R0,#0x4A\n\tmcr p15, 0, r0, C2,C0,0\nLDR R0,=#0x15111111\n\tmcr p15, 0, r0, C5,C0,2");
-	asm("PUSH {R0}\nLDR R0,=#0x15111111\n\tmcr p15, 0, r0, C5,C0,2\nPOP {R0}");
+// perms is 0x15111111, or that with the permissions of the sub-screen dump's region kept
+void debugRamMpuFix(u32 perms) {
+	asm volatile("mcr p15, 0, %0, c5, c0, 2" :: "r"(perms));
 }
 
 // Revert region 0 patch

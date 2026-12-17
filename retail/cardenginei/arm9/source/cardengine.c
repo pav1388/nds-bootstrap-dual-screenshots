@@ -45,11 +45,13 @@ extern shadowRegs shadowData;
 extern void shadowEnter(void);
 extern void shadowLeave(void);
 extern void shadowRearm(void);
+extern u32 shadowDperm(u32 perms);
 #define SHADOW_PTR (&shadowData)
 #else
 #define shadowEnter()
 #define shadowLeave()
 #define shadowRearm()
+#define shadowDperm(perms) (perms)
 #define SHADOW_PTR 0
 #endif
 
@@ -771,7 +773,7 @@ void setB(int arg1, int arg2) {
 //extern void region2Disable();
 
 // Required for proper access to the extra DSi RAM
-extern void debugRamMpuFix();
+extern void debugRamMpuFix(u32 perms);
 
 // Revert region 0 patch
 extern void region0Fix();
@@ -812,7 +814,7 @@ void cardRead(u32* cacheStruct, u8* dst0, u32 src0, u32 len0) {
 	initialize();
 
 	if (!(ce9->valueBits & isSdk5)) {
-		debugRamMpuFix();
+		debugRamMpuFix(shadowDperm(0x15111111)); // Writes all the permissions, the dump's region keeps its own
 	}
 
 	vu32* volatile cardStruct = (vu32* volatile)ce9->cardStruct0;
