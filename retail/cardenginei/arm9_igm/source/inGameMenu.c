@@ -44,7 +44,6 @@ static u8 screenshotMode;
 static const char *const screenshotModeText[] = {"< Both screens >", "< Main only >", "< Sub only >"};
 
 #ifndef B4DS
-static u16* vramBak = (u16*)(INGAME_MENU_EXT_LOCATION + 0x18800);
 static u16* bmpBuffer = (u16*)(INGAME_MENU_EXT_LOCATION + 0x200);
 
 #define refreshRateCount 5
@@ -54,7 +53,6 @@ static int refreshRate = 3;
 #else
 cardengineArm9* volatile ce9 = NULL;
 
-static u16* vramBak = (u16*)(INGAME_MENU_EXT_LOCATION_B4DS + 0x18800);
 static u16* bmpBuffer = (u16*)(INGAME_MENU_EXT_LOCATION_B4DS + 0x200);
 #endif
 
@@ -316,6 +314,11 @@ static void makeTarHeader(u8 *header, u32 unit, u32 size) {
 	header[154] = 0;
 }
 
+// ABGR 1555 -> RGB 565
+static u16 toRgb565(u16 val) {
+	return ((val >> 10) & 31) | ((val & (31 << 5)) << 1) | ((val & 31) << 11);
+}
+
 static void screenshot(void) {
 	// Try to find the safest bank to capture to
 	u8 vramBank = 2;
@@ -340,7 +343,10 @@ static void screenshot(void) {
 
 	// Select bank
 	u8 cursorPosition = vramBank;
+	u8 units; // 2 for both screens, 1 otherwise
 	while(1) {
+		units = screenshotMode ? 1 : 2;
+
 		// Configure VRAM
 		VRAM_x_CR(vramBank) = vramCr; // LCD
 		vramCr = VRAM_x_CR(cursorPosition);
@@ -354,7 +360,7 @@ static void screenshot(void) {
 		printChar(15, 12, 'A' + vramBank, FONT_LIGHT_BLUE, false);
 		toncset16(BG_MAP_RAM_SUB(15) + 0x20 * 13 + 5, '-', 20);
 
-		FontPalette color = igmText.currentScreenshot == SCREENSHOT_UNITS ? FONT_RED : FONT_LIME;
+		FontPalette color = igmText.currentScreenshot + units > SCREENSHOT_UNITS ? FONT_RED : FONT_LIME;
 		if(igmText.rtl) {
 			printDec(6, 14, igmText.currentScreenshot, 2, color, false);
 			printChar(8, 14, '/', color, false);
@@ -382,7 +388,7 @@ static void screenshot(void) {
 			screenshotMode = (screenshotMode + 2) % 3;
 		} else if (KEYS & KEY_RIGHT) {
 			screenshotMode = (screenshotMode + 1) % 3;
-		} else if(KEYS & KEY_A && igmText.currentScreenshot < SCREENSHOT_UNITS) {
+		} else if(KEYS & KEY_A && igmText.currentScreenshot + units <= SCREENSHOT_UNITS) {
 			break;
 		} else if(KEYS & KEY_B) {
 			VRAM_x_CR(vramBank) = vramCr;
@@ -401,37 +407,65 @@ static void screenshot(void) {
 	}
 	#endif
 
-	// Backup VRAM bank
-	tonccpy(vramBak, VRAM_x(vramBank), 0x18000);
-
-	REG_DISPCAPCNT = DCAP_BANK(vramBank) | DCAP_SIZE(DCAP_SIZE_256x192) | DCAP_MODE(captureMode) | DCAP_ENABLE;
-	while(REG_DISPCAPCNT & DCAP_ENABLE);
-
+	// BMPs are stored upside down, so for both screens the first half of the image data is the
+	// bottom screen. The main engine is on the top screen if the LCDs were swapped.
 	u8 *tarHeader = (u8*)bmpBuffer - 0x200;
-	makeTarHeader(tarHeader, igmText.currentScreenshot, 0x18046);
-	tonccpy(bmpBuffer, bmpHeader, sizeof(bmpHeader));
-
-	// ABGR 1555 -> RGB 565
-	for (int i = 0; i < 256 * 192; i++) {
-		u16 val = VRAM_x(vramBank)[i];
-		VRAM_x(vramBank)[i] = ((val >> 10) & 31) | ((val & (31 << 5)) << 1) | ((val & 31) << 11);
+	u16 *data = bmpBuffer + sizeof(bmpHeader) / sizeof(u16);
+	u16 *secondHalf = data + 256 * 192;
+	u16 *mainDst = data, *subDst = data;
+	if (screenshotMode == 0) {
+		if (powercnt & POWER_SWAP_LCDS) {
+			mainDst = secondHalf;
+		} else {
+			subDst = secondHalf;
+		}
 	}
 
-	// Write image data, upside down as that's how BMPs want it
-	u16 *bmp = bmpBuffer + sizeof(bmpHeader) / sizeof(u16);
-	for(int i = 191; i >= 0; i--) {
-		tonccpy(bmp, VRAM_x(vramBank) + (i * 256), 256 * sizeof(u16));
-		bmp += 256;
+	if (screenshotMode != 2) {
+		// Backup the VRAM bank in the half that the main screen doesn't use yet
+		u16 *vramBak = (mainDst == data) ? secondHalf : data;
+		tonccpy(vramBak, VRAM_x(vramBank), 0x18000);
+
+		REG_DISPCAPCNT = DCAP_BANK(vramBank) | DCAP_SIZE(DCAP_SIZE_256x192) | DCAP_MODE(captureMode) | DCAP_ENABLE;
+		while(REG_DISPCAPCNT & DCAP_ENABLE);
+
+		for (int i = 0; i < 256 * 192; i++) {
+			VRAM_x(vramBank)[i] = toRgb565(VRAM_x(vramBank)[i]);
+		}
+
+		// Write image data, upside down as that's how BMPs want it
+		u16 *bmp = mainDst;
+		for(int i = 191; i >= 0; i--) {
+			tonccpy(bmp, VRAM_x(vramBank) + (i * 256), 256 * sizeof(u16));
+			bmp += 256;
+		}
+
+		// Restore VRAM bank
+		tonccpy(VRAM_x(vramBank), vramBak, 0x18000);
 	}
-
-	// Zero the padding up to the end of the unit and the tar terminator after it
-	toncset(bmp, 0, SCREENSHOT_UNIT + 0x400 - ((u8*)bmp - tarHeader));
-
-	// Restore VRAM bank
-	tonccpy(VRAM_x(vramBank), vramBak, 0x18000);
 	VRAM_x_CR(vramBank) = vramCr;
 
-	sharedAddr[0] = 1; // Units used by the entry
+	if (screenshotMode != 1) {
+		// Sub screen, only the backdrop colour for now
+		toncset16(subDst, toRgb565(palBak[0]), 256 * 192);
+	}
+
+	// Zero the padding up to the end of the entry's units and the tar terminator after it
+	u16 *end = data + units * 256 * 192;
+	toncset(end, 0, units * SCREENSHOT_UNIT + 0x400 - ((u8*)end - tarHeader));
+
+	// The padded dual screen BMP takes 2 units
+	makeTarHeader(tarHeader, igmText.currentScreenshot, units == 1 ? 0x18046 : 0x30446);
+	tonccpy(bmpBuffer, bmpHeader, sizeof(bmpHeader));
+	if (units == 2) {
+		bmpBuffer[1] = 0x0446; // File size
+		bmpBuffer[2] = 0x0003;
+		bmpBuffer[11] = 0x0180; // Height
+		bmpBuffer[17] = 0x0000; // Image size
+		bmpBuffer[18] = 0x0003;
+	}
+
+	sharedAddr[0] = units; // Units used by the entry
 
 	#ifdef B4DS
 	codeJumpWord = ce9->saveScreenshot;
