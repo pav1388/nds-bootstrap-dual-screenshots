@@ -38,6 +38,8 @@ static u16 bg0cnt, bg1cnt, bg2cnt, bg3cnt;
 static u8 vramCCr, vramHCr;
 static u16 powercnt;
 static u16 masterBright;
+// Read at menu entry, they are 0 if the hardware doesn't let us read them
+static u16 bldcnt, bldalpha, bldy;
 
 // Screenshot mode: 0 = both screens, 1 = main only, 2 = sub only
 static u8 screenshotMode;
@@ -462,6 +464,27 @@ static void renderObjLine(int y) {
 	}
 }
 
+// a * ea / 16 + b * eb / 16 for each colour component of ABGR 1555 colours
+static u16 blend555(u16 a, u16 b, int ea, int eb) {
+	u16 r = 0;
+	for (int s = 0; s < 15; s += 5) {
+		const int v = (((a >> s) & 31) * ea + ((b >> s) & 31) * eb) >> 4;
+		r |= (v > 31 ? 31 : v) << s;
+	}
+	return r;
+}
+
+// Brighten (up) or darken a colour by y / 16
+static u16 fade555(u16 c, int y, bool up) {
+	if (y > 16) y = 16;
+	u16 r = 0;
+	for (int s = 0; s < 15; s += 5) {
+		const int v = (c >> s) & 31;
+		r |= (up ? v + (((31 - v) * y) >> 4) : v - ((v * y) >> 4)) << s;
+	}
+	return r;
+}
+
 // Sub screen as the game showed it, in RGB565 and upside down like BMP data
 static void renderSubScreen(u16 *dst) {
 	if ((dispcnt & 0x80) || !(dispcnt & 0x30000)) { // Forced blank or display off
@@ -488,25 +511,48 @@ static void renderSubScreen(u16 *dst) {
 	objExtPal = (dispcnt & 0x80000000) && (vramICr & 0x87) == 0x83;
 	if (objExtPal) VRAM_I_CR = VRAM_ENABLE;
 
+	const int effect = (bldcnt >> 6) & 3; // 1 alpha blending, 2 brighten, 3 darken
 	for (int y = 0; y < 192; y++) {
 		u16 *row = dst + (191 - y) * 256;
 		if (dispcnt & 0x1000) renderObjLine(y);
 		else toncset(objLine, 0, sizeof(objLine));
 
 		for (int x = 0; x < 256; x++) {
-			u16 color = palBak[0];
+			// The two front most pixels, as blending needs them: colour and layer (BG0-3, 4 sprite, 5 backdrop)
+			u16 col[2] = {palBak[0], palBak[0]};
+			int lay[2] = {5, 5}, found = 0, want = effect == 1 ? 2 : 1;
+			bool semi = false;
 			u32 obj = objLine[x];
-			for (int j = 0; j < count; j++) {
-				const int i = order[j];
-				if (obj && ((obj >> 16) & 3) <= (cnts[i] & 3)) break; // Sprite in front
+			for (int j = 0; j <= count && found < want; j++) {
+				const int i = j < count ? order[j] : 4; // 4 is after the last BG
+				if (obj && (i == 4 || ((obj >> 16) & 3) <= (cnts[i] & 3))) { // Sprite in front
+					lay[found] = 4;
+					col[found] = obj;
+					if (found == 0 && (obj & 0x40000)) {
+						semi = true;
+						want = 2;
+					}
+					found++;
+					obj = 0;
+					if (found == want) break;
+				}
+				if (i == 4) break;
 				const int pixel = types[i] == 1 ? textBgPixel(i, cnts[i], x, y) : rotBgPixel(i, cnts[i], types[i] == 3, x, y);
 				if (pixel >= 0) {
-					color = pixel;
-					obj = 0;
-					break;
+					lay[found] = i;
+					col[found++] = pixel;
 				}
 			}
-			if (obj) color = obj;
+
+			u16 color = col[0];
+			if ((semi || (effect == 1 && ((bldcnt >> lay[0]) & 1))) && ((bldcnt >> (8 + lay[1])) & 1)) {
+				int eva = bldalpha & 31, evb = (bldalpha >> 8) & 31;
+				if (!bldalpha) eva = evb = 8; // Not known, half and half
+				color = blend555(col[0], col[1], eva > 16 ? 16 : eva, evb > 16 ? 16 : evb);
+			} else if (effect >= 2 && ((bldcnt >> lay[0]) & 1)) {
+				color = fade555(color, bldy & 31, effect == 2);
+			}
+			if (masterBright & 0xC000) color = fade555(color, masterBright & 31, (masterBright >> 14) == 1);
 			row[x] = toRgb565(color);
 		}
 	}
@@ -1179,6 +1225,9 @@ u32 inGameMenu(s32 *mainScreen, u32 consoleModel, s32 *exceptionRegisters) {
 	REG_POWERCNT |= POWER_SWAP_LCDS;
 
 	SetBrightness(1, 0);
+	bldcnt = REG_BLDCNT_SUB;
+	bldalpha = REG_BLDALPHA_SUB;
+	bldy = REG_BLDY_SUB;
 	REG_MOSAIC_SUB = 0; // Register is write only, can't back up
 	REG_BLDCNT_SUB = 0; // Register is write only, can't back up
 	REG_BLDALPHA_SUB = 0; // Register is write only, can't back up
