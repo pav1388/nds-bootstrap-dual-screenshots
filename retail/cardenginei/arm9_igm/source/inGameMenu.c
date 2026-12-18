@@ -381,7 +381,9 @@ static int textBgPixel(int i, u16 cnt, int x, int y) {
 	return idx ? palBak[idx] : -1;
 }
 
-// Colour of an affine or extended BG pixel without rotation or scaling, -1 if transparent
+static s32 bgAffine[2][6]; // BG2 and BG3: PA, PB, PC, PD, X and Y
+
+// Colour of an affine or extended BG pixel, -1 if transparent
 static int rotBgPixel(int i, u16 cnt, bool ext, int x, int y) {
 	const bool bitmap = ext && (cnt & 0x80);
 	const int size = cnt >> 14;
@@ -390,7 +392,12 @@ static int rotBgPixel(int i, u16 cnt, bool ext, int x, int y) {
 		w = size == 3 ? 512 : w;
 		h = size == 0 ? 128 : size == 3 ? 512 : 256;
 	}
-	if (x >= w || y >= h) {
+	// Rotation and scaling: source position of the screen pixel
+	const s32 *m = bgAffine[i - 2];
+	const int sx = (m[4] + m[0] * x + m[1] * y) >> 8, sy = (m[5] + m[2] * x + m[3] * y) >> 8;
+	x = sx;
+	y = sy;
+	if ((u32)x >= (u32)w || (u32)y >= (u32)h) {
 		if (!(cnt & 0x2000)) return -1; // No wrap
 		x &= w - 1;
 		y &= h - 1;
@@ -530,6 +537,18 @@ static void renderSubScreen(u16 *dst) {
 	for (int i = 0; i < 4; i++) {
 		bgScroll[i][0] = shadowReg(0x04001010 + i * 4, 0) & 0x1FF;
 		bgScroll[i][1] = shadowReg(0x04001012 + i * 4, 0) & 0x1FF;
+	}
+
+	for (int k = 0; k < 2; k++) {
+		const u32 a = 0x04001020 + k * 0x10;
+		bgAffine[k][0] = (s16)shadowReg(a, 0x100);
+		bgAffine[k][1] = (s16)shadowReg(a + 2, 0);
+		bgAffine[k][2] = (s16)shadowReg(a + 4, 0);
+		bgAffine[k][3] = (s16)shadowReg(a + 6, 0x100);
+		for (int j = 0; j < 2; j++) { // X and Y, 28 bit signed
+			const s32 v = shadowReg(a + 8 + j * 4, 0) | ((u32)shadowReg(a + 10 + j * 4, 0) << 16);
+			bgAffine[k][4 + j] = (v << 4) >> 4;
+		}
 	}
 
 	const int effect = (bldcnt >> 6) & 3; // 1 alpha blending, 2 brighten, 3 darken
