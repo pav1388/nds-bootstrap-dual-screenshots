@@ -407,16 +407,12 @@ void prepareScreenshot(void) {
 }
 
 void saveScreenshot(void) {
-	if (igmText->currentScreenshot >= 50) return;
+	const u32 units = sharedAddr[0];
+	if (igmText->currentScreenshot + units > SCREENSHOT_UNITS) return;
 
-	fileWrite((char*)INGAME_MENU_EXT_LOCATION_B4DS, &screenshotFile, 0x200 + (igmText->currentScreenshot * 0x18400), 0x18046);
-
-	// Skip until next blank slot
-	char magic;
-	do {
-		igmText->currentScreenshot++;
-		fileRead(&magic, &screenshotFile, 0x200 + (igmText->currentScreenshot * 0x18400), 1);
-	} while(magic == 'B' && igmText->currentScreenshot < 50);
+	// The entry and the tar terminator after it
+	fileWrite((char*)INGAME_MENU_EXT_LOCATION_B4DS, &screenshotFile, igmText->currentScreenshot * SCREENSHOT_UNIT, units * SCREENSHOT_UNIT + 0x400);
+	igmText->currentScreenshot += units;
 
 	fileRead((char*)INGAME_MENU_EXT_LOCATION_B4DS, &pageFile, 0x340000, 0x40000);
 }

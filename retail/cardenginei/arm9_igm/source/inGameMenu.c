@@ -44,8 +44,8 @@ static u8 screenshotMode;
 static const char *const screenshotModeText[] = {"< Both screens >", "< Main only >", "< Sub only >"};
 
 #ifndef B4DS
-static u16* vramBak = (u16*)INGAME_MENU_EXT_LOCATION+(0x18200/sizeof(u16));
-static u16* bmpBuffer = (u16*)INGAME_MENU_EXT_LOCATION;
+static u16* vramBak = (u16*)(INGAME_MENU_EXT_LOCATION + 0x18800);
+static u16* bmpBuffer = (u16*)(INGAME_MENU_EXT_LOCATION + 0x200);
 
 #define refreshRateCount 5
 static const char* refreshRateText[refreshRateCount] = {"29.9 Hz", "44.9 Hz", "50 Hz", "59.9 Hz", "74.9 Hz"};
@@ -54,8 +54,8 @@ static int refreshRate = 3;
 #else
 cardengineArm9* volatile ce9 = NULL;
 
-static u16* vramBak = (u16*)INGAME_MENU_EXT_LOCATION_B4DS+(0x18200/sizeof(u16));
-static u16* bmpBuffer = (u16*)INGAME_MENU_EXT_LOCATION_B4DS;
+static u16* vramBak = (u16*)(INGAME_MENU_EXT_LOCATION_B4DS + 0x18800);
+static u16* bmpBuffer = (u16*)(INGAME_MENU_EXT_LOCATION_B4DS + 0x200);
 #endif
 
 // Header for a 256x192 16 bit (RGBA 565) BMP
@@ -286,6 +286,36 @@ bool boolQuestion(const unsigned char *str) {
 #define VRAM_x(bank) ((u16*)(0x6800000 + (0x0020000 * (bank))))
 #define VRAM_x_CR(bank) (((vu8*)0x04000240)[bank])
 
+// Tar header of screenshotNNN.bmp, unit is the first unit used by the entry
+static void makeTarHeader(u8 *header, u32 unit, u32 size) {
+	toncset(header, 0, 0x200);
+	tonccpy(header, "screenshot", 10);
+	header[10] = '0' + (unit + 1) / 100;
+	header[11] = '0' + (unit + 1) / 10 % 10;
+	header[12] = '0' + (unit + 1) % 10;
+	tonccpy(header + 13, ".bmp", 4);
+	tonccpy(header + 100, "0100777\0" "0000000\0" "0000000\0", 24); // Mode, uid, gid
+	for (int i = 10; i >= 0; i--) { // Size, octal
+		header[124 + i] = '0' + (size & 7);
+		size >>= 3;
+	}
+	tonccpy(header + 136, "14100616562", 11); // Modification time
+	header[156] = '0'; // Regular file
+	tonccpy(header + 257, "ustar\0" "00", 8); // Magic and version
+
+	// Checksum, the field itself counts as spaces
+	toncset(header + 148, ' ', 8);
+	u32 sum = 0;
+	for (int i = 0; i < 0x200; i++) {
+		sum += header[i];
+	}
+	for (int i = 5; i >= 0; i--) {
+		header[148 + i] = '0' + (sum & 7);
+		sum >>= 3;
+	}
+	header[154] = 0;
+}
+
 static void screenshot(void) {
 	// Try to find the safest bank to capture to
 	u8 vramBank = 2;
@@ -324,17 +354,17 @@ static void screenshot(void) {
 		printChar(15, 12, 'A' + vramBank, FONT_LIGHT_BLUE, false);
 		toncset16(BG_MAP_RAM_SUB(15) + 0x20 * 13 + 5, '-', 20);
 
-		FontPalette color = igmText.currentScreenshot == 50 ? FONT_RED : FONT_LIME;
+		FontPalette color = igmText.currentScreenshot == SCREENSHOT_UNITS ? FONT_RED : FONT_LIME;
 		if(igmText.rtl) {
 			printDec(6, 14, igmText.currentScreenshot, 2, color, false);
 			printChar(8, 14, '/', color, false);
-			printDec(9, 14, 50, 2, color, false);
+			printDec(9, 14, SCREENSHOT_UNITS, 2, color, false);
 			printRight(23, 14, igmText.count, 0, false);
 		} else {
 			print(6, 14, igmText.count, 0, false);
 			printDec(19, 14, igmText.currentScreenshot, 2, color, false);
 			printChar(21, 14, '/', color, false);
-			printDec(22, 14, 50, 2, color, false);
+			printDec(22, 14, SCREENSHOT_UNITS, 2, color, false);
 
 		}
 
@@ -352,7 +382,7 @@ static void screenshot(void) {
 			screenshotMode = (screenshotMode + 2) % 3;
 		} else if (KEYS & KEY_RIGHT) {
 			screenshotMode = (screenshotMode + 1) % 3;
-		} else if(KEYS & KEY_A && igmText.currentScreenshot < 50) {
+		} else if(KEYS & KEY_A && igmText.currentScreenshot < SCREENSHOT_UNITS) {
 			break;
 		} else if(KEYS & KEY_B) {
 			VRAM_x_CR(vramBank) = vramCr;
@@ -377,6 +407,8 @@ static void screenshot(void) {
 	REG_DISPCAPCNT = DCAP_BANK(vramBank) | DCAP_SIZE(DCAP_SIZE_256x192) | DCAP_MODE(captureMode) | DCAP_ENABLE;
 	while(REG_DISPCAPCNT & DCAP_ENABLE);
 
+	u8 *tarHeader = (u8*)bmpBuffer - 0x200;
+	makeTarHeader(tarHeader, igmText.currentScreenshot, 0x18046);
 	tonccpy(bmpBuffer, bmpHeader, sizeof(bmpHeader));
 
 	// ABGR 1555 -> RGB 565
@@ -392,9 +424,14 @@ static void screenshot(void) {
 		bmp += 256;
 	}
 
+	// Zero the padding up to the end of the unit and the tar terminator after it
+	toncset(bmp, 0, SCREENSHOT_UNIT + 0x400 - ((u8*)bmp - tarHeader));
+
 	// Restore VRAM bank
 	tonccpy(VRAM_x(vramBank), vramBak, 0x18000);
 	VRAM_x_CR(vramBank) = vramCr;
+
+	sharedAddr[0] = 1; // Units used by the entry
 
 	#ifdef B4DS
 	codeJumpWord = ce9->saveScreenshot;

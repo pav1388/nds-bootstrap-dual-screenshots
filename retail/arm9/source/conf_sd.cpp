@@ -108,11 +108,8 @@ off_t getFileSize(FILE* fp) {
 	return fsize;
 }
 
-// screenshots-dual.tar is 99 units of 0x18400 bytes (0x200 tar header + 256x192 BMP).
-// A dual screen entry takes 2 units. Only the tar terminators are initialised,
+// Only the tar terminators of screenshots-dual.tar are initialised,
 // a zero first header byte marks the first free unit.
-#define SCREENSHOT_UNIT 0x18400
-#define SCREENSHOT_UNITS 99
 #define SCREENSHOT_TAR_SIZE (SCREENSHOT_UNIT * SCREENSHOT_UNITS + 0x400)
 
 // Creates the screenshot archive if needed, returns the number of used units

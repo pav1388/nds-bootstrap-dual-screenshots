@@ -987,21 +987,17 @@ void prepareScreenshot(void) {
 }
 
 void saveScreenshot(void) {
-	if (igmText->currentScreenshot >= 50) return;
+	const u32 units = sharedAddr[0];
+	if (igmText->currentScreenshot + units > SCREENSHOT_UNITS) return;
 
 #ifdef TWLSDK
 	//bool doBak = ((valueBits & gameOnFlashcard) && (valueBits & b_dsiSD));
 	//if (doBak) bakSdData();
 #endif
 	//driveInitialize();
-	fileWrite((char*)INGAME_MENU_EXT_LOCATION, &screenshotFile, 0x200 + (igmText->currentScreenshot * 0x18400), 0x18046);
-
-	// Skip until next blank slot
-	char magic;
-	do {
-		igmText->currentScreenshot++;
-		fileRead(&magic, &screenshotFile, 0x200 + (igmText->currentScreenshot * 0x18400), 1);
-	} while(magic == 'B' && igmText->currentScreenshot < 50);
+	// The entry and the tar terminator after it
+	fileWrite((char*)INGAME_MENU_EXT_LOCATION, &screenshotFile, igmText->currentScreenshot * SCREENSHOT_UNIT, units * SCREENSHOT_UNIT + 0x400);
+	igmText->currentScreenshot += units;
 
 		fileRead((char*)INGAME_MENU_EXT_LOCATION, &pageFile, 0x540000, 0x40000);
 #ifdef TWLSDK
