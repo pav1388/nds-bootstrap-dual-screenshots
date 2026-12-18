@@ -39,6 +39,10 @@ static u8 vramCCr, vramHCr;
 static u16 powercnt;
 static u16 masterBright;
 
+// Screenshot mode: 0 = both screens, 1 = main only, 2 = sub only
+static u8 screenshotMode;
+static const char *const screenshotModeText[] = {"< Both screens >", "< Main only >", "< Sub only >"};
+
 #ifndef B4DS
 static u16* vramBak = (u16*)INGAME_MENU_EXT_LOCATION+(0x18200/sizeof(u16));
 static u16* bmpBuffer = (u16*)INGAME_MENU_EXT_LOCATION;
@@ -334,14 +338,20 @@ static void screenshot(void) {
 
 		}
 
+		printCenter(15, 16, (const unsigned char *)screenshotModeText[screenshotMode], FONT_WHITE, false);
+
 		waitKeys(KEY_UP | KEY_DOWN | KEY_LEFT | KEY_RIGHT | KEY_A | KEY_B);
 
-		if (KEYS & (KEY_UP | KEY_LEFT)) {
+		if (KEYS & KEY_UP) {
 			if(vramBank > 0)
 				cursorPosition--;
-		} else if (KEYS & (KEY_DOWN | KEY_RIGHT)) {
+		} else if (KEYS & KEY_DOWN) {
 			if(vramBank < 3)
 				cursorPosition++;
+		} else if (KEYS & KEY_LEFT) {
+			screenshotMode = (screenshotMode + 2) % 3;
+		} else if (KEYS & KEY_RIGHT) {
+			screenshotMode = (screenshotMode + 1) % 3;
 		} else if(KEYS & KEY_A && igmText.currentScreenshot < 50) {
 			break;
 		} else if(KEYS & KEY_B) {
