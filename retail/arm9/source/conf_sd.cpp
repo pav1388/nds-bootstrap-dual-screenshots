@@ -177,13 +177,13 @@ static u8 initScreenshotArchive(void) {
 
 	myConsoleDemoInit();
 	if (access(screenshotPath.c_str(), F_OK) == 0) {
-		iprintf("Renaming screenshots-dual.tar\n");
 		bool renamed = false;
 		for (int i = 1; i < 100 && !renamed; i++) {
 			char suffix[8];
 			snprintf(suffix, sizeof(suffix), "-%02d.tar", i);
 			const std::string backup = screenshotPath.substr(0, screenshotPath.size() - 4) + suffix;
 			if (access(backup.c_str(), F_OK) != 0) {
+				iprintf("Rename to screenshots-dual-%02d\n", i);
 				renamed = rename(screenshotPath.c_str(), backup.c_str()) == 0;
 			}
 		}
