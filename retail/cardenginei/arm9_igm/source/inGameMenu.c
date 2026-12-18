@@ -9,6 +9,7 @@
 #include <nds/arm9/video.h>
 
 #include "igm_text.h"
+#include "shadow_regs.h"
 #include "locations.h"
 #include "cardengine_header_arm9.h"
 #include "nds_header.h"
@@ -40,6 +41,15 @@ static u16 powercnt;
 static u16 masterBright;
 // Read at menu entry, they are 0 if the hardware doesn't let us read them
 static u16 bldcnt, bldalpha, bldy;
+
+// Write-only registers of the sub engine as the game wrote them, 0 if they aren't tracked
+static shadowRegs *shadow;
+
+// Value of a sub engine register (0x04001xxx) if the game was seen writing it, def otherwise
+static u16 shadowReg(u32 addr, u16 def) {
+	const u32 i = (addr - SHADOW_PAGE) >> 1;
+	return (shadow && ((shadow->seen[i >> 5] >> (i & 31)) & 1)) ? shadow->reg[i] : def;
+}
 
 // Screenshot mode: 0 = both screens, 1 = main only, 2 = sub only
 static u8 screenshotMode;
@@ -1181,7 +1191,7 @@ static void ramViewer(void) {
 	(*revertMpu)();
 }
 
-u32 inGameMenu(s32 *mainScreen, u32 consoleModel, s32 *exceptionRegisters) {
+u32 inGameMenu(s32 *mainScreen, u32 consoleModel, s32 *exceptionRegisters, shadowRegs *shadowData) {
 	// If we were given exception registers, then we're handling an exception
 	bool exception = (exceptionRegisters != 0);
 
@@ -1194,6 +1204,8 @@ u32 inGameMenu(s32 *mainScreen, u32 consoleModel, s32 *exceptionRegisters) {
 	#endif
 
 	u32 res = 0;
+
+	shadow = (shadowData && shadowData->magic == SHADOW_MAGIC) ? shadowData : 0;
 
 	dispcnt = REG_DISPCNT_SUB;
 	bg0cnt = REG_BG0CNT_SUB;
@@ -1228,6 +1240,8 @@ u32 inGameMenu(s32 *mainScreen, u32 consoleModel, s32 *exceptionRegisters) {
 	bldcnt = REG_BLDCNT_SUB;
 	bldalpha = REG_BLDALPHA_SUB;
 	bldy = REG_BLDY_SUB;
+	bldalpha = shadowReg(0x04001052, bldalpha);
+	bldy = shadowReg(0x04001054, bldy);
 	REG_MOSAIC_SUB = 0; // Register is write only, can't back up
 	REG_BLDCNT_SUB = 0; // Register is write only, can't back up
 	REG_BLDALPHA_SUB = 0; // Register is write only, can't back up
