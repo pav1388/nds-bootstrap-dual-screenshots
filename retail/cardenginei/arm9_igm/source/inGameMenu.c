@@ -354,9 +354,15 @@ static int bgExtColor(int slot, int pal, int idx) {
 	return hByte(off) | (hByte(off + 1) << 8);
 }
 
-// Colour of a text BG pixel (no scrolling), -1 if transparent
+static u16 bgScroll[4][2]; // BG0-3 horizontal and vertical offsets
+
+// Colour of a text BG pixel, -1 if transparent
 static int textBgPixel(int i, u16 cnt, int x, int y) {
-	const u32 map = ((cnt >> 8) & 31) * 0x800 + ((y >> 3) * 32 + (x >> 3)) * 2;
+	// BG sizes of 512 have 2 screen blocks per direction
+	x = (x + bgScroll[i][0]) & ((cnt & 0x4000) ? 511 : 255);
+	y = (y + bgScroll[i][1]) & ((cnt & 0x8000) ? 511 : 255);
+	const u32 block = (x >> 8) + (y >> 8) * ((cnt & 0x4000) ? 2 : 1);
+	const u32 map = (((cnt >> 8) & 31) + block) * 0x800 + (((y & 255) >> 3) * 32 + ((x & 255) >> 3)) * 2;
 	const u16 entry = subBgByte(map) | (subBgByte(map + 1) << 8);
 	int px = x & 7, py = y & 7;
 	if (entry & 0x400) px = 7 - px;
@@ -520,6 +526,11 @@ static void renderSubScreen(u16 *dst) {
 	const u8 vramICr = VRAM_I_CR;
 	objExtPal = (dispcnt & 0x80000000) && (vramICr & 0x87) == 0x83;
 	if (objExtPal) VRAM_I_CR = VRAM_ENABLE;
+
+	for (int i = 0; i < 4; i++) {
+		bgScroll[i][0] = shadowReg(0x04001010 + i * 4, 0) & 0x1FF;
+		bgScroll[i][1] = shadowReg(0x04001012 + i * 4, 0) & 0x1FF;
+	}
 
 	const int effect = (bldcnt >> 6) & 3; // 1 alpha blending, 2 brighten, 3 darken
 	for (int y = 0; y < 192; y++) {
