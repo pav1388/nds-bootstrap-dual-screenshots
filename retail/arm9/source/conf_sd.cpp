@@ -108,61 +108,114 @@ off_t getFileSize(FILE* fp) {
 	return fsize;
 }
 
-// Only the tar terminators of screenshots-dual.tar are initialised,
-// a zero first header byte marks the first free unit.
+// screenshots-dual.tar is all zeros when created, entries are written when a
+// screenshot is taken. A zero first header byte marks the first free unit.
 #define SCREENSHOT_TAR_SIZE (SCREENSHOT_UNIT * SCREENSHOT_UNITS + 0x400)
 
-// Creates the screenshot archive if needed, returns the number of used units
-static u8 initScreenshotArchive(void) {
-	if (getFileSize(screenshotPath.c_str()) < SCREENSHOT_TAR_SIZE) {
-		myConsoleDemoInit();
-		iprintf("Creating screenshots-dual.tar\n");
-		iprintf("Please wait...");
+// Reads the tar header of a unit and the start of its data
+static bool readScreenshotUnit(FILE *file, u32 unit, u8 *entry) {
+	return fseek(file, unit * SCREENSHOT_UNIT, SEEK_SET) == 0 && fread(entry, 1, 0x202, file) == 0x202;
+}
 
-		if (access(screenshotPath.c_str(), F_OK) == 0) {
+// Checks the archive: entries one after another, then only zeros.
+// Returns the number of used units, or -1 if the archive is not usable
+static int verifyScreenshotArchive(void) {
+	if (getFileSize(screenshotPath.c_str()) != SCREENSHOT_TAR_SIZE) return -1;
+
+	FILE *file = fopen(screenshotPath.c_str(), "rb");
+	if (!file) return -1;
+
+	u8 entry[0x202];
+	char one[12], two[12];
+	snprintf(one, sizeof(one), "%011o", 0x18046);
+	snprintf(two, sizeof(two), "%011o", 0x30446);
+
+	bool ok = true;
+	u32 used = 0;
+	while (ok && used < SCREENSHOT_UNITS) {
+		if (!(ok = readScreenshotUnit(file, used, entry))) break;
+		if (entry[0] == 0) break;
+
+		char name[20];
+		snprintf(name, sizeof(name), "screenshot%02u.bmp", (unsigned int)used + 1);
+		u32 sum = 0, stored = 0;
+		for (int i = 0; i < 0x200; i++) {
+			sum += (i >= 148 && i < 156) ? ' ' : entry[i];
+		}
+		for (int i = 148; i < 154 && entry[i] >= '0' && entry[i] <= '7'; i++) {
+			stored = (stored << 3) | (entry[i] - '0');
+		}
+
+		const bool dual = memcmp(entry + 124, two, 12) == 0;
+		ok = (dual || memcmp(entry + 124, one, 12) == 0)
+		  && memcmp(entry, name, strlen(name) + 1) == 0
+		  && entry[156] == '0'
+		  && memcmp(entry + 257, "ustar", 5) == 0
+		  && stored == sum
+		  && entry[0x200] == 'B' && entry[0x201] == 'M'
+		  && used + (dual ? 2 : 1) <= SCREENSHOT_UNITS;
+		if (ok) used += dual ? 2 : 1;
+	}
+
+	// Nothing may follow the last entry
+	for (u32 unit = used; ok && unit < SCREENSHOT_UNITS; unit++) {
+		ok = readScreenshotUnit(file, unit, entry);
+		for (int i = 0; ok && i < 0x200; i++) {
+			ok = entry[i] == 0;
+		}
+	}
+
+	fclose(file);
+	return ok ? (int)used : -1;
+}
+
+// Gets the archive ready, returns the number of used units.
+// An archive that is damaged or at least 70% full is renamed to screenshots-dual-NN.tar
+static u8 initScreenshotArchive(void) {
+	const int used = verifyScreenshotArchive();
+	if (used >= 0 && used * 100 < SCREENSHOT_UNITS * 70) return used;
+
+	myConsoleDemoInit();
+	if (access(screenshotPath.c_str(), F_OK) == 0) {
+		iprintf("Renaming screenshots-dual.tar\n");
+		bool renamed = false;
+		for (int i = 1; i < 100 && !renamed; i++) {
+			char suffix[8];
+			snprintf(suffix, sizeof(suffix), "-%02d.tar", i);
+			const std::string backup = screenshotPath.substr(0, screenshotPath.size() - 4) + suffix;
+			if (access(backup.c_str(), F_OK) != 0) {
+				renamed = rename(screenshotPath.c_str(), backup.c_str()) == 0;
+			}
+		}
+		if (!renamed) {
+			// Keep using a good archive, a damaged one is lost
+			if (used >= 0) return used;
 			remove(screenshotPath.c_str());
 		}
-
-		FILE *screenshotFile = fopen(screenshotPath.c_str(), "wb");
-		if (screenshotFile) {
-			// Writing the zeros in big blocks is much faster than letting
-			// libfat extend the file sector by sector
-			static u8 zeros[0x8000];
-			for (u32 left = SCREENSHOT_TAR_SIZE; left > 0;) {
-				const u32 len = left < sizeof(zeros) ? left : sizeof(zeros);
-				if (fwrite(zeros, 1, len, screenshotFile) != len) break;
-				left -= len;
-			}
-			fclose(screenshotFile);
-		}
-
-		consoleClear();
-		if (getFileSize(screenshotPath.c_str()) < SCREENSHOT_TAR_SIZE) {
-			iprintf("Failed to create screenshots-dual.tar");
-			while (1) swiWaitForVBlank();
-		}
-		return 0;
 	}
 
-	u32 used = SCREENSHOT_UNITS;
-	FILE *screenshotFile = fopen(screenshotPath.c_str(), "rb");
+	iprintf("Creating screenshots-dual.tar\n");
+	iprintf("Please wait...");
+
+	FILE *screenshotFile = fopen(screenshotPath.c_str(), "wb");
 	if (screenshotFile) {
-		used = 0;
-		while (used < SCREENSHOT_UNITS) {
-			// Tar header up to the end of the size field
-			char header[0x89];
-			fseek(screenshotFile, used * SCREENSHOT_UNIT, SEEK_SET);
-			if (fread(header, 1, 0x88, screenshotFile) != 0x88 || header[0] == 0) break;
-			header[0x88] = 0;
-
-			const u32 size = strtoul(header + 124, NULL, 8);
-			used += (((size + 0x1FF) & ~0x1FF) + 0x200 + SCREENSHOT_UNIT - 1) / SCREENSHOT_UNIT;
+		// Writing the zeros in big blocks is much faster than letting
+		// libfat extend the file sector by sector
+		static u8 zeros[0x8000];
+		for (u32 left = SCREENSHOT_TAR_SIZE; left > 0;) {
+			const u32 len = left < sizeof(zeros) ? left : sizeof(zeros);
+			if (fwrite(zeros, 1, len, screenshotFile) != len) break;
+			left -= len;
 		}
-		if (used > SCREENSHOT_UNITS) used = SCREENSHOT_UNITS;
-
 		fclose(screenshotFile);
 	}
-	return used;
+
+	consoleClear();
+	if (getFileSize(screenshotPath.c_str()) != SCREENSHOT_TAR_SIZE) {
+		iprintf("Failed to create screenshots-dual.tar");
+		while (1) swiWaitForVBlank();
+	}
+	return 0;
 }
 
 void s2RamAccess(bool open) {
