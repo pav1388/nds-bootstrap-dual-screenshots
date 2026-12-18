@@ -318,23 +318,32 @@ static u16 toRgb565(u16 val) {
 	return ((val >> 10) & 31) | ((val & (31 << 5)) << 1) | ((val & 31) << 11);
 }
 
-// Byte of the sub BG VRAM as the game had it, off is relative to 0x06200000.
-// The menu replaced VRAM C and the start of H, so use the saved data
+// Byte of VRAM H as the game had it. The menu replaced the start of H with its own data
+static u8 hByte(u32 off) {
+	if (off < sizeof(bgBak)) return bgBak[off];
+	if (off - 0x7800 < sizeof(bgMapBak)) return ((u8*)bgMapBak)[off - 0x7800];
+	return ((u8*)BG_GFX_SUB)[off];
+}
+
+// Byte of the sub BG VRAM as the game had it, off is relative to 0x06200000
 static u8 subBgByte(u32 off) {
 	if ((vramCCr & 0x87) == 0x84) // C, unmapped by the menu, read it as LCD
 		return off < 0x20000 ? ((u8*)VRAM_x(2))[off] : 0;
-	if (off < 0x8000 && (vramHCr & 0x87) == 0x81) { // H
-		if (off < sizeof(bgBak)) return bgBak[off];
-		if (off - 0x7800 < sizeof(bgMapBak)) return ((u8*)bgMapBak)[off - 0x7800];
-		return ((u8*)BG_GFX_SUB)[off];
-	}
+	if (off < 0x8000 && (vramHCr & 0x87) == 0x81) return hByte(off);
 	if (off - 0x8000 < 0x4000 && (VRAM_I_CR & 0x87) == 0x81) // I
 		return ((u8*)BG_GFX_SUB)[off];
 	return 0;
 }
 
-// Palette index of a text BG pixel (no scrolling), -1 if transparent
-static int textBgPixel(u16 cnt, int x, int y) {
+// Colour from the extended palette of a BG, in VRAM H
+static int bgExtColor(int slot, int pal, int idx) {
+	if ((vramHCr & 0x87) != 0x82) return 0;
+	const u32 off = slot * 0x2000 + pal * 0x200 + idx * 2;
+	return hByte(off) | (hByte(off + 1) << 8);
+}
+
+// Colour of a text BG pixel (no scrolling), -1 if transparent
+static int textBgPixel(int i, u16 cnt, int x, int y) {
 	const u32 map = ((cnt >> 8) & 31) * 0x800 + ((y >> 3) * 32 + (x >> 3)) * 2;
 	const u16 entry = subBgByte(map) | (subBgByte(map + 1) << 8);
 	int px = x & 7, py = y & 7;
@@ -344,12 +353,55 @@ static int textBgPixel(u16 cnt, int x, int y) {
 	int idx;
 	if (cnt & 0x80) {
 		idx = subBgByte(tile + py * 8 + px);
+		if (idx && (dispcnt & 0x40000000))
+			return bgExtColor((i < 2 && (cnt & 0x2000)) ? i + 2 : i, entry >> 12, idx);
 	} else {
 		idx = subBgByte(tile + py * 4 + (px >> 1));
 		idx = (px & 1) ? idx >> 4 : idx & 15;
 		if (idx) idx += (entry >> 12) * 16;
 	}
-	return idx ? idx : -1;
+	return idx ? palBak[idx] : -1;
+}
+
+// Colour of an affine or extended BG pixel without rotation or scaling, -1 if transparent
+static int rotBgPixel(int i, u16 cnt, bool ext, int x, int y) {
+	const bool bitmap = ext && (cnt & 0x80);
+	const int size = cnt >> 14;
+	int w = 128 << size, h = w;
+	if (bitmap) {
+		w = size == 3 ? 512 : w;
+		h = size == 0 ? 128 : size == 3 ? 512 : 256;
+	}
+	if (x >= w || y >= h) {
+		if (!(cnt & 0x2000)) return -1; // No wrap
+		x &= w - 1;
+		y &= h - 1;
+	}
+
+	const u32 base = ((cnt >> 8) & 31) * (bitmap ? 0x4000 : 0x800);
+	int idx;
+	if (bitmap) {
+		if (cnt & 4) { // Direct colour
+			const u32 off = base + (y * w + x) * 2;
+			const u16 color = subBgByte(off) | (subBgByte(off + 1) << 8);
+			return (color & 0x8000) ? color & 0x7FFF : -1;
+		}
+		idx = subBgByte(base + y * w + x);
+	} else {
+		const u32 tileNum = (y >> 3) * (w >> 3) + (x >> 3);
+		u16 entry = 0; // Affine maps have 8 bit entries, extended maps 16 bit ones
+		int px = x & 7, py = y & 7;
+		if (ext) {
+			entry = subBgByte(base + tileNum * 2) | (subBgByte(base + tileNum * 2 + 1) << 8);
+			if (entry & 0x400) px = 7 - px;
+			if (entry & 0x800) py = 7 - py;
+		} else {
+			entry = subBgByte(base + tileNum);
+		}
+		idx = subBgByte(((cnt >> 2) & 15) * 0x4000 + (entry & 0x3FF) * 64 + py * 8 + px);
+		if (idx && ext && (dispcnt & 0x40000000)) return bgExtColor(i, entry >> 12, idx);
+	}
+	return idx ? palBak[idx] : -1;
 }
 
 // Sub screen as the game showed it, in RGB565 and upside down like BMP data
@@ -359,14 +411,15 @@ static void renderSubScreen(u16 *dst) {
 		return;
 	}
 
-	// Number of text BGs in each BG mode, the others are not drawn yet
-	static const u8 textBgs[8] = {4, 3, 2, 3, 2, 2, 0, 0};
+	// Type of each BG in the BG modes: 1 text, 2 affine, 3 extended, 0 not used
+	static const u8 bgTypes[8][4] = {{1, 1, 1, 1}, {1, 1, 1, 2}, {1, 1, 2, 2}, {1, 1, 1, 3}, {1, 1, 2, 3}, {1, 1, 3, 3}};
+	const u8 *types = bgTypes[dispcnt & 7];
 	const u16 cnts[4] = {bg0cnt, bg1cnt, bg2cnt, bg3cnt};
 	u8 order[4]; // Enabled BGs, front to back
 	int count = 0;
 	for (int prio = 0; prio < 4; prio++) {
-		for (int i = 0; i < textBgs[dispcnt & 7]; i++) {
-			if ((dispcnt & (0x100 << i)) && (cnts[i] & 3) == prio)
+		for (int i = 0; i < 4; i++) {
+			if (types[i] && (dispcnt & (0x100 << i)) && (cnts[i] & 3) == prio)
 				order[count++] = i;
 		}
 	}
@@ -378,10 +431,11 @@ static void renderSubScreen(u16 *dst) {
 		u16 *row = dst + (191 - y) * 256;
 		for (int x = 0; x < 256; x++) {
 			u16 color = palBak[0];
-			for (int i = 0; i < count; i++) {
-				const int pal = textBgPixel(cnts[order[i]], x, y);
-				if (pal >= 0) {
-					color = palBak[pal];
+			for (int j = 0; j < count; j++) {
+				const int i = order[j];
+				const int pixel = types[i] == 1 ? textBgPixel(i, cnts[i], x, y) : rotBgPixel(i, cnts[i], types[i] == 3, x, y);
+				if (pixel >= 0) {
+					color = pixel;
 					break;
 				}
 			}
