@@ -465,6 +465,7 @@ static void screenshot(void) {
 		bmpBuffer[18] = 0x0003;
 	}
 
+	DC_FlushRange((char*)INGAME_MENU_EXT_LOCATION, units * SCREENSHOT_UNIT + 0x400); // ARM7 must see the data in RAM
 	sharedAddr[0] = units; // Units used by the entry
 
 	#ifdef B4DS
