@@ -284,14 +284,13 @@ bool boolQuestion(const unsigned char *str) {
 #define VRAM_x(bank) ((u16*)(0x6800000 + (0x0020000 * (bank))))
 #define VRAM_x_CR(bank) (((vu8*)0x04000240)[bank])
 
-// Tar header of screenshotNNN.bmp, unit is the first unit used by the entry
+// Tar header of screenshotNN.bmp, unit is the first unit used by the entry
 static void makeTarHeader(u8 *header, u32 unit, u32 size) {
 	toncset(header, 0, 0x200);
 	tonccpy(header, "screenshot", 10);
-	header[10] = '0' + (unit + 1) / 100;
-	header[11] = '0' + (unit + 1) / 10 % 10;
-	header[12] = '0' + (unit + 1) % 10;
-	tonccpy(header + 13, ".bmp", 4);
+	header[10] = '0' + (unit + 1) / 10;
+	header[11] = '0' + (unit + 1) % 10;
+	tonccpy(header + 12, ".bmp", 4);
 	tonccpy(header + 100, "0100777\0" "0000000\0" "0000000\0", 24); // Mode, uid, gid
 	for (int i = 10; i >= 0; i--) { // Size, octal
 		header[124 + i] = '0' + (size & 7);
