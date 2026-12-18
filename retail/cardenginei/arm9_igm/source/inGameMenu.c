@@ -378,15 +378,15 @@ static void screenshot(void) {
 
 		waitKeys(KEY_UP | KEY_DOWN | KEY_LEFT | KEY_RIGHT | KEY_A | KEY_B);
 
-		if (KEYS & KEY_UP) {
+		if (KEYS & KEY_LEFT) {
 			if(vramBank > 0)
 				cursorPosition--;
-		} else if (KEYS & KEY_DOWN) {
+		} else if (KEYS & KEY_RIGHT) {
 			if(vramBank < 3)
 				cursorPosition++;
-		} else if (KEYS & KEY_LEFT) {
+		} else if (KEYS & KEY_UP) {
 			screenshotMode = (screenshotMode + 2) % 3;
-		} else if (KEYS & KEY_RIGHT) {
+		} else if (KEYS & KEY_DOWN) {
 			screenshotMode = (screenshotMode + 1) % 3;
 		} else if(KEYS & KEY_A && igmText.currentScreenshot + units <= SCREENSHOT_UNITS) {
 			break;
