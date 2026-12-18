@@ -404,6 +404,64 @@ static int rotBgPixel(int i, u16 cnt, bool ext, int x, int y) {
 	return idx ? palBak[idx] : -1;
 }
 
+static u32 objLine[256]; // Sprite pixels of a line: colour | priority << 16 | semi transparent << 18 | 1 << 19, 0 for none
+static bool objExtPal; // Sprites use the extended palettes in VRAM I, mapped as LCD
+
+// Draws the sprites on one line into objLine, rotation and scaling are done from the OAM
+static void renderObjLine(int y) {
+	static const u8 sizes[3][4][2] = {{{8, 8}, {16, 16}, {32, 32}, {64, 64}}, {{16, 8}, {32, 8}, {32, 16}, {64, 32}}, {{8, 16}, {8, 32}, {16, 32}, {32, 64}}};
+	const u16 *oam = (u16*)0x07000400;
+	const u8 *gfx = (u8*)0x06600000;
+	const u16 *pal = (u16*)0x05000600;
+
+	toncset(objLine, 0, sizeof(objLine));
+	for (int n = 0; n < 128; n++) {
+		const u16 a0 = oam[n * 4], a1 = oam[n * 4 + 1], a2 = oam[n * 4 + 2];
+		const bool rot = a0 & 0x100, c256 = a0 & 0x2000;
+		const int mode = (a0 >> 10) & 3; // 0 normal, 1 semi transparent, others not drawn
+		if ((!rot && (a0 & 0x200)) || mode > 1 || (a0 >> 14) == 3) continue;
+
+		const int w = sizes[a0 >> 14][a1 >> 14][0], h = sizes[a0 >> 14][a1 >> 14][1];
+		const int bw = (a0 & 0x300) == 0x300 ? w * 2 : w, bh = (a0 & 0x300) == 0x300 ? h * 2 : h; // Double size
+		const int ry = (y - a0) & 255;
+		if (ry >= bh) continue;
+		int ox = a1 & 511;
+		if (ox >= 256) ox -= 512;
+
+		for (int sx = 0; sx < bw; sx++) {
+			const int px = ox + sx;
+			if (px < 0 || px > 255) continue;
+
+			int u = (a1 & 0x1000) ? w - 1 - sx : sx, v = (a1 & 0x2000) ? h - 1 - ry : ry;
+			if (rot) {
+				const s16 *par = (s16*)oam + ((a1 >> 9) & 31) * 16 + 3;
+				const int dx = sx - bw / 2, dy = ry - bh / 2;
+				u = ((par[0] * dx + par[4] * dy) >> 8) + w / 2;
+				v = ((par[8] * dx + par[12] * dy) >> 8) + h / 2;
+				if (u < 0 || u >= w || v < 0 || v >= h) continue;
+			}
+
+			const u32 tile = a2 & 0x3FF, bytes = c256 ? 64 : 32;
+			const u32 off = ((dispcnt & 0x10) ? (tile << (5 + ((dispcnt >> 20) & 3))) + ((v >> 3) * (w >> 3) + (u >> 3)) * bytes
+			                                  : tile * 32 + (v >> 3) * 1024 + (u >> 3) * bytes) & 0x1FFFF;
+			u16 color;
+			int idx;
+			if (c256) {
+				idx = gfx[off + (v & 7) * 8 + (u & 7)];
+				color = objExtPal ? VRAM_x(5)[(a2 >> 12) * 256 + idx] : pal[idx];
+			} else {
+				idx = gfx[off + (v & 7) * 4 + ((u & 7) >> 1)];
+				idx = (u & 1) ? idx >> 4 : idx & 15;
+				color = pal[(a2 >> 12) * 16 + idx];
+			}
+
+			const u32 prio = (a2 >> 10) & 3;
+			if (idx && (!objLine[px] || prio < ((objLine[px] >> 16) & 3)))
+				objLine[px] = (color & 0x7FFF) | prio << 16 | mode << 18 | 1 << 19;
+		}
+	}
+}
+
 // Sub screen as the game showed it, in RGB565 and upside down like BMP data
 static void renderSubScreen(u16 *dst) {
 	if ((dispcnt & 0x80) || !(dispcnt & 0x30000)) { // Forced blank or display off
@@ -426,23 +484,34 @@ static void renderSubScreen(u16 *dst) {
 
 	const bool vramC = (vramCCr & 0x87) == 0x84;
 	if (vramC) VRAM_C_CR = VRAM_ENABLE | VRAM_C_LCD;
+	const u8 vramICr = VRAM_I_CR;
+	objExtPal = (dispcnt & 0x80000000) && (vramICr & 0x87) == 0x83;
+	if (objExtPal) VRAM_I_CR = VRAM_ENABLE;
 
 	for (int y = 0; y < 192; y++) {
 		u16 *row = dst + (191 - y) * 256;
+		if (dispcnt & 0x1000) renderObjLine(y);
+		else toncset(objLine, 0, sizeof(objLine));
+
 		for (int x = 0; x < 256; x++) {
 			u16 color = palBak[0];
+			u32 obj = objLine[x];
 			for (int j = 0; j < count; j++) {
 				const int i = order[j];
+				if (obj && ((obj >> 16) & 3) <= (cnts[i] & 3)) break; // Sprite in front
 				const int pixel = types[i] == 1 ? textBgPixel(i, cnts[i], x, y) : rotBgPixel(i, cnts[i], types[i] == 3, x, y);
 				if (pixel >= 0) {
 					color = pixel;
+					obj = 0;
 					break;
 				}
 			}
+			if (obj) color = obj;
 			row[x] = toRgb565(color);
 		}
 	}
 
+	if (objExtPal) VRAM_I_CR = vramICr;
 	if (vramC) VRAM_C_CR = VRAM_C_LCD;
 }
 
