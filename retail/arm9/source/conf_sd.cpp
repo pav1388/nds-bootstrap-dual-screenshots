@@ -108,6 +108,65 @@ off_t getFileSize(FILE* fp) {
 	return fsize;
 }
 
+// screenshots-dual.tar is 99 units of 0x18400 bytes (0x200 tar header + 256x192 BMP).
+// A dual screen entry takes 2 units. Only the tar terminators are initialised,
+// a zero first header byte marks the first free unit.
+#define SCREENSHOT_UNIT 0x18400
+#define SCREENSHOT_UNITS 99
+#define SCREENSHOT_TAR_SIZE (SCREENSHOT_UNIT * SCREENSHOT_UNITS + 0x400)
+
+// Creates the screenshot archive if needed, returns the number of used units
+static u8 initScreenshotArchive(void) {
+	if (getFileSize(screenshotPath.c_str()) < SCREENSHOT_TAR_SIZE) {
+		myConsoleDemoInit();
+		iprintf("Creating screenshots-dual.tar\n");
+		iprintf("Please wait...");
+
+		if (access(screenshotPath.c_str(), F_OK) == 0) {
+			remove(screenshotPath.c_str());
+		}
+
+		FILE *screenshotFile = fopen(screenshotPath.c_str(), "wb");
+		if (screenshotFile) {
+			char zeros[0x400] = {0};
+			// End of archive, this also extends the file to its full size
+			fseek(screenshotFile, SCREENSHOT_TAR_SIZE - 0x400, SEEK_SET);
+			fwrite(zeros, 1, 0x400, screenshotFile);
+			// Empty archive
+			fseek(screenshotFile, 0, SEEK_SET);
+			fwrite(zeros, 1, 0x400, screenshotFile);
+			fclose(screenshotFile);
+		}
+
+		consoleClear();
+		if (getFileSize(screenshotPath.c_str()) < SCREENSHOT_TAR_SIZE) {
+			iprintf("Failed to create screenshots-dual.tar");
+			while (1) swiWaitForVBlank();
+		}
+		return 0;
+	}
+
+	u32 used = SCREENSHOT_UNITS;
+	FILE *screenshotFile = fopen(screenshotPath.c_str(), "rb");
+	if (screenshotFile) {
+		used = 0;
+		while (used < SCREENSHOT_UNITS) {
+			// Tar header up to the end of the size field
+			char header[0x89];
+			fseek(screenshotFile, used * SCREENSHOT_UNIT, SEEK_SET);
+			if (fread(header, 1, 0x88, screenshotFile) != 0x88 || header[0] == 0) break;
+			header[0x88] = 0;
+
+			const u32 size = strtoul(header + 124, NULL, 8);
+			used += (((size + 0x1FF) & ~0x1FF) + 0x200 + SCREENSHOT_UNIT - 1) / SCREENSHOT_UNIT;
+		}
+		if (used > SCREENSHOT_UNITS) used = SCREENSHOT_UNITS;
+
+		fclose(screenshotFile);
+	}
+	return used;
+}
+
 void s2RamAccess(bool open) {
 	if (io_dldi_data->ioInterface.features & FEATURE_SLOT_NDS) return;
 
@@ -1812,65 +1871,12 @@ int loadFromSD(configuration* conf, const char *bootstrapPath) {
 		if (rc == 0) {
 			getIgmStrings(conf, false);
 
-			screenshotPath = "sd:/_nds/nds-bootstrap/screenshots.tar";
+			screenshotPath = "sd:/_nds/nds-bootstrap/screenshots-dual.tar";
 			if (conf->bootstrapOnFlashcard) {
-				screenshotPath = "fat:/_nds/nds-bootstrap/screenshots.tar";
+				screenshotPath = "fat:/_nds/nds-bootstrap/screenshots-dual.tar";
 			}
 
-			if (getFileSize(screenshotPath.c_str()) < 0x4BCC00) {
-				char buffer[2][0x100] = {{0}};
-
-				myConsoleDemoInit();
-				iprintf("Creating screenshots.tar\n");
-				iprintf("Please wait...");
-
-				if (access(screenshotPath.c_str(), F_OK) == 0) {
-					remove(screenshotPath.c_str());
-				}
-
-				FILE *headerFile = fopen("nitro:/screenshotTarHeaders.bin", "rb");
-				if (headerFile) {
-					fread(buffer[0], 1, 0x100, headerFile);
-					FILE *screenshotFile = fopen(screenshotPath.c_str(), "wb");
-					if (screenshotFile) {
-						fseek(screenshotFile, 0x4BCC00 - 1, SEEK_SET);
-						fputc('\0', screenshotFile);
-
-						for (int i = 0; i < 50; i++) {
-							fseek(screenshotFile, i*0x18400, SEEK_SET);
-							fread(buffer[1], 1, 0x100, headerFile);
-							fwrite(buffer[1], 1, 0x100, screenshotFile);
-							fwrite(buffer[0], 1, 0x100, screenshotFile);
-						}
-
-						fclose(screenshotFile);
-					}
-					fclose(headerFile);
-				}
-
-				consoleClear();
-				if (getFileSize(screenshotPath.c_str()) < 0x4BCC00) {
-					iprintf("Failed to create screenshots.tar");
-					while (1) swiWaitForVBlank();
-				}
-				igmText->currentScreenshot = 0;
-			} else {
-				FILE *screenshotFile = fopen(screenshotPath.c_str(), "rb");
-				igmText->currentScreenshot = 50;
-				if (screenshotFile) {
-					fseek(screenshotFile, 0x200, SEEK_SET);
-					for (int i = 0; i < 50; i++) {
-						if(fgetc(screenshotFile) != 'B') {
-							igmText->currentScreenshot = i;
-							break;
-						}
-
-						fseek(screenshotFile, 0x18400 - 1, SEEK_CUR);
-					}
-
-					fclose(screenshotFile);
-				}
-			}
+			igmText->currentScreenshot = initScreenshotArchive();
 
 			cebin = fopen(pageFilePath.c_str(), "r+");
 			if (colorTable) {
@@ -2178,62 +2184,9 @@ int loadFromSD(configuration* conf, const char *bootstrapPath) {
 
 			getIgmStrings(conf, true);
 
-			screenshotPath = "fat:/_nds/nds-bootstrap/screenshots.tar";
+			screenshotPath = "fat:/_nds/nds-bootstrap/screenshots-dual.tar";
 
-			if (getFileSize(screenshotPath.c_str()) < 0x4BCC00) {
-				char buffer[2][0x100] = {{0}};
-
-				myConsoleDemoInit();
-				iprintf("Creating screenshots.tar\n");
-				iprintf("Please wait...");
-
-				if (access(screenshotPath.c_str(), F_OK) == 0) {
-					remove(screenshotPath.c_str());
-				}
-
-				FILE *headerFile = fopen("nitro:/screenshotTarHeaders.bin", "rb");
-				if (headerFile) {
-					fread(buffer[0], 1, 0x100, headerFile);
-					FILE *screenshotFile = fopen(screenshotPath.c_str(), "wb");
-					if (screenshotFile) {
-						fseek(screenshotFile, 0x4BCC00 - 1, SEEK_SET);
-						fputc('\0', screenshotFile);
-
-						for (int i = 0; i < 50; i++) {
-							fseek(screenshotFile, i*0x18400, SEEK_SET);
-							fread(buffer[1], 1, 0x100, headerFile);
-							fwrite(buffer[1], 1, 0x100, screenshotFile);
-							fwrite(buffer[0], 1, 0x100, screenshotFile);
-						}
-
-						fclose(screenshotFile);
-					}
-					fclose(headerFile);
-				}
-
-				consoleClear();
-				if (getFileSize(screenshotPath.c_str()) < 0x4BCC00) {
-					iprintf("Failed to create screenshots.tar");
-					while (1) swiWaitForVBlank();
-				}
-				igmText->currentScreenshot = 0;
-			} else {
-				FILE *screenshotFile = fopen(screenshotPath.c_str(), "rb");
-				igmText->currentScreenshot = 50;
-				if (screenshotFile) {
-					fseek(screenshotFile, 0x200, SEEK_SET);
-					for (int i = 0; i < 50; i++) {
-						if(fgetc(screenshotFile) != 'B') {
-							igmText->currentScreenshot = i;
-							break;
-						}
-
-						fseek(screenshotFile, 0x18400 - 1, SEEK_CUR);
-					}
-
-					fclose(screenshotFile);
-				}
-			}
+			igmText->currentScreenshot = initScreenshotArchive();
 
 			cebin = fopen(pageFilePath.c_str(), "r+");
 			fwrite((u8*)igmText, 1, INGAME_MENU_BUFFER_SIZE, cebin);
