@@ -6,7 +6,7 @@
 // screenshots-dual.tar is made of units, each holds a 0x200 tar header and a 256x192 BMP.
 // A dual screen entry takes 2 units.
 #define SCREENSHOT_UNIT 0x18400
-#define SCREENSHOT_UNITS 99
+#define SCREENSHOT_UNITS 20 // TODO: 99 for release
 
 #define IGM_TEXT_SIZE_ALIGNED ((sizeof(struct IgmText) + 0xF) & ~0xF)
 #define IGM_PALS (IGM_TEXT_SIZE_ALIGNED + 0xE)
