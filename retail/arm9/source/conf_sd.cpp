@@ -125,13 +125,14 @@ static u8 initScreenshotArchive(void) {
 
 		FILE *screenshotFile = fopen(screenshotPath.c_str(), "wb");
 		if (screenshotFile) {
-			char zeros[0x400] = {0};
-			// End of archive, this also extends the file to its full size
-			fseek(screenshotFile, SCREENSHOT_TAR_SIZE - 0x400, SEEK_SET);
-			fwrite(zeros, 1, 0x400, screenshotFile);
-			// Empty archive
-			fseek(screenshotFile, 0, SEEK_SET);
-			fwrite(zeros, 1, 0x400, screenshotFile);
+			// Writing the zeros in big blocks is much faster than letting
+			// libfat extend the file sector by sector
+			static u8 zeros[0x8000];
+			for (u32 left = SCREENSHOT_TAR_SIZE; left > 0;) {
+				const u32 len = left < sizeof(zeros) ? left : sizeof(zeros);
+				if (fwrite(zeros, 1, len, screenshotFile) != len) break;
+				left -= len;
+			}
 			fclose(screenshotFile);
 		}
 
