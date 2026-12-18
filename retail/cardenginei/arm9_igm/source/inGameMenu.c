@@ -318,6 +318,80 @@ static u16 toRgb565(u16 val) {
 	return ((val >> 10) & 31) | ((val & (31 << 5)) << 1) | ((val & 31) << 11);
 }
 
+// Byte of the sub BG VRAM as the game had it, off is relative to 0x06200000.
+// The menu replaced VRAM C and the start of H, so use the saved data
+static u8 subBgByte(u32 off) {
+	if ((vramCCr & 0x87) == 0x84) // C, unmapped by the menu, read it as LCD
+		return off < 0x20000 ? ((u8*)VRAM_x(2))[off] : 0;
+	if (off < 0x8000 && (vramHCr & 0x87) == 0x81) { // H
+		if (off < sizeof(bgBak)) return bgBak[off];
+		if (off - 0x7800 < sizeof(bgMapBak)) return ((u8*)bgMapBak)[off - 0x7800];
+		return ((u8*)BG_GFX_SUB)[off];
+	}
+	if (off - 0x8000 < 0x4000 && (VRAM_I_CR & 0x87) == 0x81) // I
+		return ((u8*)BG_GFX_SUB)[off];
+	return 0;
+}
+
+// Palette index of a text BG pixel (no scrolling), -1 if transparent
+static int textBgPixel(u16 cnt, int x, int y) {
+	const u32 map = ((cnt >> 8) & 31) * 0x800 + ((y >> 3) * 32 + (x >> 3)) * 2;
+	const u16 entry = subBgByte(map) | (subBgByte(map + 1) << 8);
+	int px = x & 7, py = y & 7;
+	if (entry & 0x400) px = 7 - px;
+	if (entry & 0x800) py = 7 - py;
+	const u32 tile = ((cnt >> 2) & 15) * 0x4000 + (entry & 0x3FF) * ((cnt & 0x80) ? 64 : 32);
+	int idx;
+	if (cnt & 0x80) {
+		idx = subBgByte(tile + py * 8 + px);
+	} else {
+		idx = subBgByte(tile + py * 4 + (px >> 1));
+		idx = (px & 1) ? idx >> 4 : idx & 15;
+		if (idx) idx += (entry >> 12) * 16;
+	}
+	return idx ? idx : -1;
+}
+
+// Sub screen as the game showed it, in RGB565 and upside down like BMP data
+static void renderSubScreen(u16 *dst) {
+	if ((dispcnt & 0x80) || !(dispcnt & 0x30000)) { // Forced blank or display off
+		toncset16(dst, 0xFFFF, 256 * 192);
+		return;
+	}
+
+	// Number of text BGs in each BG mode, the others are not drawn yet
+	static const u8 textBgs[8] = {4, 3, 2, 3, 2, 2, 0, 0};
+	const u16 cnts[4] = {bg0cnt, bg1cnt, bg2cnt, bg3cnt};
+	u8 order[4]; // Enabled BGs, front to back
+	int count = 0;
+	for (int prio = 0; prio < 4; prio++) {
+		for (int i = 0; i < textBgs[dispcnt & 7]; i++) {
+			if ((dispcnt & (0x100 << i)) && (cnts[i] & 3) == prio)
+				order[count++] = i;
+		}
+	}
+
+	const bool vramC = (vramCCr & 0x87) == 0x84;
+	if (vramC) VRAM_C_CR = VRAM_ENABLE | VRAM_C_LCD;
+
+	for (int y = 0; y < 192; y++) {
+		u16 *row = dst + (191 - y) * 256;
+		for (int x = 0; x < 256; x++) {
+			u16 color = palBak[0];
+			for (int i = 0; i < count; i++) {
+				const int pal = textBgPixel(cnts[order[i]], x, y);
+				if (pal >= 0) {
+					color = palBak[pal];
+					break;
+				}
+			}
+			row[x] = toRgb565(color);
+		}
+	}
+
+	if (vramC) VRAM_C_CR = VRAM_C_LCD;
+}
+
 static void screenshot(void) {
 	// Try to find the safest bank to capture to
 	u8 vramBank = 2;
@@ -447,8 +521,7 @@ static void screenshot(void) {
 	VRAM_x_CR(vramBank) = vramCr;
 
 	if (screenshotMode != 1) {
-		// Sub screen, only the backdrop colour for now
-		toncset16(subDst, toRgb565(palBak[0]), 256 * 192);
+		renderSubScreen(subDst);
 	}
 
 	// Zero the padding up to the end of the entry's units and the tar terminator after it
