@@ -41,7 +41,7 @@ static u16 masterBright;
 
 // Screenshot mode: 0 = both screens, 1 = main only, 2 = sub only
 static u8 screenshotMode;
-static const char *const screenshotModeText[] = {"< Both screens >", "< Main only >", "< Sub only >"};
+static const char *const screenshotModeText[] = {"Both screens", "Main only", "Sub only"};
 
 #ifndef B4DS
 static u16* bmpBuffer = (u16*)(INGAME_MENU_EXT_LOCATION + 0x200);
@@ -354,6 +354,10 @@ static void screenshot(void) {
 
 		clearScreen(false);
 
+		printChar(15, 5, '^', FONT_WHITE, false);
+		printCenter(15, 6, (const unsigned char *)screenshotModeText[screenshotMode], FONT_WHITE, false);
+		printChar(15, 7, 'v', FONT_WHITE, false);
+
 		toncset16(BG_MAP_RAM_SUB(15) + 0x20 * 9 + 5, '-', 20);
 		printCenter(15, 10, igmText.selectBank, FONT_WHITE, false);
 		printChar(15, 12, 'A' + vramBank, FONT_LIGHT_BLUE, false);
@@ -372,8 +376,6 @@ static void screenshot(void) {
 			printDec(22, 14, SCREENSHOT_UNITS, 2, color, false);
 
 		}
-
-		printCenter(15, 16, (const unsigned char *)screenshotModeText[screenshotMode], FONT_WHITE, false);
 
 		waitKeys(KEY_UP | KEY_DOWN | KEY_LEFT | KEY_RIGHT | KEY_A | KEY_B);
 
