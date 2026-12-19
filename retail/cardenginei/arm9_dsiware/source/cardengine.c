@@ -35,6 +35,12 @@
 #include "cardengine.h"
 #include "locations.h"
 #include "cardengine_header_arm9.h"
+#include "shadow_regs.h"
+
+extern shadowRegs shadowData;
+extern void shadowEnter(void);
+extern void shadowLeave(void);
+extern void shadowRearm(void);
 
 #define enableExceptionHandler BIT(4)
 #define useColorLut BIT(21)
@@ -241,6 +247,7 @@ static inline void applyColorLut(bool processExtPalettes) {
 
 void inGameMenu(s32* exRegisters) {
 	int oldIME = enterCriticalSection();
+	shadowEnter();
 
 	while (sharedAddr[5] != 0x4C4D4749) { // 'IGML'
 		while (REG_VCOUNT != 191) swiDelay(100);
@@ -253,7 +260,7 @@ void inGameMenu(s32* exRegisters) {
 
 	*(u32*)(INGAME_MENU_LOCATION + IGM_TEXT_SIZE_ALIGNED) = (u32)sharedAddr;
 	volatile u32 (*inGameMenu)(s32*, u32, s32*, void*) = (volatile void*)INGAME_MENU_LOCATION + IGM_ENTRY;
-	const u32 res = (*inGameMenu)(&ce9->mainScreen, ce9->consoleModel, exRegisters, 0);
+	const u32 res = (*inGameMenu)(&ce9->mainScreen, ce9->consoleModel, exRegisters, &shadowData);
 
 	while (sharedAddr[5] != 0x4C4D4749) { // 'IGML'
 		while (REG_VCOUNT != 191) swiDelay(100);
@@ -273,6 +280,7 @@ void inGameMenu(s32* exRegisters) {
 		}
 	}
 
+	shadowLeave();
 	leaveCriticalSection(oldIME);
 }
 
@@ -349,6 +357,7 @@ void myIrqHandlerIPC(void) {
 
 u32 myIrqEnable(u32 irq) {
 	int oldIME = enterCriticalSection();
+	shadowRearm(); // Games may have changed the MPU
 
 	#ifdef DEBUG
 	nocashMessage("myIrqEnable\n");

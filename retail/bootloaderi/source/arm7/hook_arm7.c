@@ -546,9 +546,9 @@ int hookNdsRetailArm7(
 	u16 cheatSizeLimit = (/* ce7NotFound ? 0x1C00 : */ 0x4000);
 	// if (!ce7NotFound) {
 		if (cheatEngineOffset == CHEAT_ENGINE_DSIWARE_LOCATION) {
-			cheatSizeLimit -= 0x1800;
+			cheatSizeLimit -= 0x2000;
 		} else if (cheatEngineOffset == CHEAT_ENGINE_DSIWARE_LOCATION3) {
-			cheatSizeLimit -= 0x1000;
+			cheatSizeLimit -= 0x1800;
 		}
 	// }
 	char* cheatDataOffset = (char*)cheatEngineOffset+0x3E8;
