@@ -45,9 +45,14 @@ static u16 bldcnt, bldalpha, bldy;
 // Write-only registers of the sub engine as the game wrote them, 0 if they aren't tracked
 static shadowRegs *shadow;
 
+// Sub engine registers a running DMA is going to write, see applyDma()
+static u16 dmaReg[0x38];
+static u32 dmaSeen[2];
+
 // Value of a sub engine register (0x04001xxx) if the game was seen writing it, def otherwise
 static u16 shadowReg(u32 addr, u16 def) {
 	const u32 i = (addr - SHADOW_PAGE) >> 1;
+	if ((dmaSeen[i >> 5] >> (i & 31)) & 1) return dmaReg[i];
 	return (shadow && shadow->state == SHADOW_ON && ((shadow->seen[i >> 5] >> (i & 31)) & 1)) ? shadow->reg[i] : def;
 }
 
@@ -528,7 +533,34 @@ static bool inWindowRange(u16 reg, int p) {
 }
 
 // Sub screen as the game showed it, in RGB565 and upside down like BMP data
+// DMA writes to the sub engine registers aren't trapped. For a DMA channel that is enabled and aimed at them
+// (typically HBlank, one value per line) take the values from the start of its source: the first lines.
+// Whether the source register reads back as the start address is not known for every console.
+static void applyDma(void) {
+	dmaSeen[0] = dmaSeen[1] = 0;
+	if (liveSub) return;
+	for (int c = 0; c < 4; c++) {
+		const vu32 *r = (vu32*)0x040000B0 + c * 3;
+		const u32 cnt = r[2], dad = r[1], size = (cnt & 0x04000000) ? 4 : 2;
+		u32 sad = r[0] & ~(size - 1), n = cnt & 0x1FFFFF;
+		if (!(cnt & 0x80000000) || dad - SHADOW_PAGE >= 0x70 || (sad >> 24) - 2 > 1) continue; // Source is main RAM or shared WRAM
+		if (!n || n > 0x400) n = 0x400;
+		const u32 dd = ((cnt >> 21) & 3) == 1 ? -size : ((cnt >> 21) & 3) == 2 ? 0 : size;
+		const u32 sd = ((cnt >> 23) & 3) == 1 ? -size : ((cnt >> 23) & 3) == 2 ? 0 : size;
+		for (u32 i = 0; i < n; i++, sad += sd) {
+			const u32 v = size == 4 ? *(vu32*)sad : *(vu16*)sad, d = dad + i * dd - SHADOW_PAGE;
+			for (u32 k = 0; k < size / 2; k++) {
+				const u32 j = (d >> 1) + k;
+				if (d >= 0x70 || j >= 0x38) break;
+				dmaReg[j] = v >> (k * 16);
+				dmaSeen[j >> 5] |= 1u << (j & 31);
+			}
+		}
+	}
+}
+
 static void renderSubScreen(u16 *dst) {
+	applyDma();
 	if ((dispcnt & 0x80) || !(dispcnt & 0x30000)) { // Forced blank or display off
 		toncset16(dst, 0xFFFF, 256 * 192);
 		return;
@@ -571,8 +603,8 @@ static void renderSubScreen(u16 *dst) {
 	}
 
 	subMosaic = shadowReg(0x0400104C, 0);
-	// Windows 0 and 1 are only known from the shadow registers (the OBJ window isn't drawn)
-	const bool windows = shadow && shadow->state == SHADOW_ON && (dispcnt & 0x6000);
+	// Windows 0 and 1 are only known from the shadow registers or DMA (the OBJ window isn't drawn)
+	const bool windows = ((shadow && shadow->state == SHADOW_ON) || dmaSeen[0] || dmaSeen[1]) && (dispcnt & 0x6000);
 	const u16 winH[2] = {shadowReg(0x04001040, 0), shadowReg(0x04001042, 0)};
 	const u16 winV[2] = {shadowReg(0x04001044, 0), shadowReg(0x04001046, 0)};
 	const u16 winIn = shadowReg(0x04001048, *(vu16*)0x04001048), winOut = shadowReg(0x0400104A, *(vu16*)0x0400104A);
@@ -796,7 +828,7 @@ static void drawTrackStatus(void) {
 		} else {
 			print(3, 17, TEXT("No writes seen yet"), FONT_LIGHT_GRAY, false);
 		}
-		if (dmaToSubRegs()) print(3, 18, TEXT("DMA writes can't be tracked"), FONT_LIGHT_GRAY, false);
+		if (dmaToSubRegs()) print(3, 18, TEXT("DMA: first values used"), FONT_LIGHT_GRAY, false);
 	} else if (state == SHADOW_FAILED) {
 		print(3, 17, TEXT("Stopped: unsupported store"), FONT_RED, false);
 		print(1, 18, TEXT("PC:"), FONT_LIGHT_GRAY, false);
