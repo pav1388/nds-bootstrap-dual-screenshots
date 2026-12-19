@@ -48,7 +48,7 @@ static shadowRegs *shadow;
 // Value of a sub engine register (0x04001xxx) if the game was seen writing it, def otherwise
 static u16 shadowReg(u32 addr, u16 def) {
 	const u32 i = (addr - SHADOW_PAGE) >> 1;
-	return (shadow && ((shadow->seen[i >> 5] >> (i & 31)) & 1)) ? shadow->reg[i] : def;
+	return (shadow && shadow->state == SHADOW_ON && ((shadow->seen[i >> 5] >> (i & 31)) & 1)) ? shadow->reg[i] : def;
 }
 
 // Screenshot mode: 0 = both screens, 1 = main only, 2 = sub only
@@ -565,7 +565,7 @@ static void renderSubScreen(u16 *dst) {
 
 	subMosaic = shadowReg(0x0400104C, 0);
 	// Windows 0 and 1 are only known from the shadow registers (the OBJ window isn't drawn)
-	const bool windows = shadow && (dispcnt & 0x6000);
+	const bool windows = shadow && shadow->state == SHADOW_ON && (dispcnt & 0x6000);
 	const u16 winH[2] = {shadowReg(0x04001040, 0), shadowReg(0x04001042, 0)};
 	const u16 winV[2] = {shadowReg(0x04001044, 0), shadowReg(0x04001046, 0)};
 	const u16 winIn = shadowReg(0x04001048, *(vu16*)0x04001048), winOut = shadowReg(0x0400104A, *(vu16*)0x0400104A);
@@ -638,6 +638,81 @@ static void renderSubScreen(u16 *dst) {
 	if (vramC) VRAM_C_CR = VRAM_C_LCD;
 }
 
+#ifndef B4DS
+// Tracking of the sub engine registers, see shadow_regs.h. The menu owns the MPU region: it finds a free one,
+// sets it up and gives it back. The ARM9 cardengine only switches it between read-only and read/write
+static u8 trackRegion; // Free MPU region that can be used, 0 if there is none
+
+static void getRegions(u32 *r) {
+	#define GET(n) asm volatile("mrc p15, 0, %0, c6, c" #n ", 0" : "=r"(r[n]))
+	GET(0); GET(1); GET(2); GET(3); GET(4); GET(5); GET(6); GET(7);
+	#undef GET
+}
+
+static void setRegion(u32 n, u32 v) {
+	#define SET(n) case n: asm volatile("mcr p15, 0, %0, c6, c" #n ", 0" :: "r"(v)); break
+	switch (n) { SET(1); SET(2); SET(3); SET(4); SET(5); SET(6); SET(7); }
+	#undef SET
+}
+
+// Looks at the MPU as the menu opens: gives back the region of tracking that is off, notes a region the game
+// took away, and finds the free region that goes over the I/O one (higher numbers win)
+static void checkRegions(void) {
+	u32 r[8];
+	getRegions(r);
+
+	const u32 k = shadow->region & 7;
+	const bool ours = k && r[k] == SHADOW_REGION;
+	if (ours && shadow->state != SHADOW_ON) {
+		setRegion(k, 0);
+		r[k] = 0;
+	} else if (!ours && shadow->state == SHADOW_ON) {
+		shadow->state = SHADOW_LOST;
+	}
+
+	u32 io = 0; // The highest region that has the page
+	for (u32 i = 0; i < 8; i++) {
+		const u32 size = (r[i] >> 1) & 31;
+		if ((r[i] & 1) && (size == 31 || !((SHADOW_PAGE ^ r[i]) >> (size + 1)))) io = i;
+	}
+	trackRegion = 0;
+	for (u32 i = io + 1; i < 8; i++) {
+		if (!(r[i] & 1)) {
+			trackRegion = i;
+			break;
+		}
+	}
+}
+
+static void startTracking(void) {
+	const u32 k = trackRegion;
+	if (!k) return;
+
+	// Like the I/O region: not cached, not buffered, access for the game. The cardengine makes it read-only
+	// when the menu closes. The attributes of a region that's off don't matter to the game, so these stay
+	u32 v;
+	asm volatile("mrc p15, 0, %0, c5, c0, 2" : "=r"(v));
+	asm volatile("mcr p15, 0, %0, c5, c0, 2" :: "r"((v & ~(15u << k * 4)) | (1u << k * 4)));
+	asm volatile("mrc p15, 0, %0, c2, c0, 0" : "=r"(v));
+	asm volatile("mcr p15, 0, %0, c2, c0, 0" :: "r"(v & ~(1u << k)));
+	asm volatile("mrc p15, 0, %0, c3, c0, 0" : "=r"(v));
+	asm volatile("mcr p15, 0, %0, c3, c0, 0" :: "r"(v & ~(1u << k)));
+	setRegion(k, SHADOW_REGION);
+
+	toncset(shadow->reg, 0, sizeof(shadow->reg));
+	shadow->seen[0] = shadow->seen[1] = 0;
+	shadow->region = k;
+	shadow->state = SHADOW_ON;
+}
+
+static void toggleTracking(void) {
+	const bool wasOn = shadow->state == SHADOW_ON;
+	shadow->state = SHADOW_OFF; // Also from stopped
+	checkRegions(); // Gives the region back
+	if (!wasOn) startTracking();
+}
+#endif
+
 static void screenshot(void) {
 	// Try to find the safest bank to capture to
 	u8 vramBank = 2;
@@ -659,6 +734,10 @@ static void screenshot(void) {
 	}
 
 	u8 vramCr = VRAM_x_CR(vramBank);
+
+	#ifndef B4DS
+	if (shadow) checkRegions();
+	#endif
 
 	// Select bank
 	u8 cursorPosition = vramBank;
@@ -697,7 +776,28 @@ static void screenshot(void) {
 
 		}
 
-		waitKeys(KEY_UP | KEY_DOWN | KEY_LEFT | KEY_RIGHT | KEY_A | KEY_B);
+		#ifndef B4DS
+		if (shadow) {
+			// Tracking of the sub engine registers, for scrolling, windows and so on
+			const bool on = shadow->state == SHADOW_ON;
+			if (on || trackRegion) {
+				print(3, 17, (const unsigned char *)"X: Track sub regs", FONT_WHITE, false);
+				print(21, 17, (const unsigned char *)(on ? "ON" : shadow->state == SHADOW_OFF ? "OFF" : "STOP"), on ? FONT_LIME : FONT_LIGHT_GRAY, false);
+			} else {
+				printCenter(15, 17, (const unsigned char *)"No free MPU region", FONT_LIGHT_GRAY, false);
+			}
+			if (on) {
+				u32 seen = 0;
+				for (int i = 0; i < 2; i++) {
+					for (u32 v = shadow->seen[i]; v; v &= v - 1) seen++;
+				}
+				print(3, 18, (const unsigned char *)"Registers written:", FONT_LIGHT_GRAY, false);
+				printDec(22, 18, seen, 2, FONT_LIGHT_GRAY, false);
+			}
+		}
+		#endif
+
+		waitKeys(KEY_UP | KEY_DOWN | KEY_LEFT | KEY_RIGHT | KEY_A | KEY_B | KEY_X);
 
 		if (KEYS & KEY_LEFT) {
 			if(vramBank > 0)
@@ -709,6 +809,10 @@ static void screenshot(void) {
 			screenshotMode = (screenshotMode + 2) % 3;
 		} else if (KEYS & KEY_DOWN) {
 			screenshotMode = (screenshotMode + 1) % 3;
+		#ifndef B4DS
+		} else if ((KEYS & KEY_X) && shadow) {
+			toggleTracking();
+		#endif
 		} else if(KEYS & KEY_A && igmText.currentScreenshot + units <= SCREENSHOT_UNITS) {
 			break;
 		} else if(KEYS & KEY_B) {
@@ -1272,7 +1376,8 @@ u32 inGameMenu(s32 *mainScreen, u32 consoleModel, s32 *exceptionRegisters, shado
 
 	u32 res = 0;
 
-	shadow = (shadowData && shadowData->magic == SHADOW_MAGIC) ? shadowData : 0;
+	// Builds that can't pass the shadow data leave r3 as it was, so make sure it's really the data
+	shadow = (((u32)shadowData >> 24) == 0x02 && !((u32)shadowData & 3) && shadowData->magic == SHADOW_MAGIC) ? shadowData : 0;
 
 	dispcnt = REG_DISPCNT_SUB;
 	bg0cnt = REG_BG0CNT_SUB;
