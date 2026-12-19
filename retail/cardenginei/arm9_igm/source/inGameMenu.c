@@ -333,8 +333,12 @@ static u16 toRgb565(u16 val) {
 	return ((val >> 10) & 31) | ((val & (31 << 5)) << 1) | ((val & 31) << 11);
 }
 
+static const u16 *subPal = palBak; // Palette to draw with, the game's or the live one
+static bool liveSub; // Draw what is in VRAM now, instead of what the game had
+
 // Byte of VRAM H as the game had it. The menu replaced the start of H with its own data
 static u8 hByte(u32 off) {
+	if (liveSub) return ((u8*)BG_GFX_SUB)[off];
 	if (off < sizeof(bgBak)) return bgBak[off];
 	if (off - 0x7800 < sizeof(bgMapBak)) return ((u8*)bgMapBak)[off - 0x7800];
 	return ((u8*)BG_GFX_SUB)[off];
@@ -381,7 +385,7 @@ static int textBgPixel(int i, u16 cnt, int x, int y) {
 		idx = (px & 1) ? idx >> 4 : idx & 15;
 		if (idx) idx += (entry >> 12) * 16;
 	}
-	return idx ? palBak[idx] : -1;
+	return idx ? subPal[idx] : -1;
 }
 
 static s32 bgAffine[2][6]; // BG2 and BG3: PA, PB, PC, PD, X and Y
@@ -429,7 +433,7 @@ static int rotBgPixel(int i, u16 cnt, bool ext, int x, int y) {
 		idx = subBgByte(((cnt >> 2) & 15) * 0x4000 + (entry & 0x3FF) * 64 + py * 8 + px);
 		if (idx && ext && (dispcnt & 0x40000000)) return bgExtColor(i, entry >> 12, idx);
 	}
-	return idx ? palBak[idx] : -1;
+	return idx ? subPal[idx] : -1;
 }
 
 static u16 subMosaic; // MOSAIC: BG horizontal and vertical size - 1, then the same for sprites, 4 bits each
@@ -593,7 +597,7 @@ static void renderSubScreen(u16 *dst) {
 			const int fx = (mask & 0x20) ? effect : 0;
 
 			// The two front most pixels, as blending needs them: colour and layer (BG0-3, 4 sprite, 5 backdrop)
-			u16 col[2] = {palBak[0], palBak[0]};
+			u16 col[2] = {subPal[0], subPal[0]};
 			int lay[2] = {5, 5}, found = 0, want = fx == 1 ? 2 : 1;
 			bool semi = false;
 			u32 obj = (mask & 0x10) ? objLine[x] : 0;
@@ -724,6 +728,47 @@ static bool dmaToSubRegs(void) {
 	return false;
 }
 
+// The menu as it is on the sub screen right now, not what the game showed
+static void renderMenuScreen(u16 *dst) {
+	// Use the registers, VRAM and palette as they are in place of the game's, then give the game's back
+	const u32 oDispcnt = dispcnt;
+	const u16 oBg[4] = {bg0cnt, bg1cnt, bg2cnt, bg3cnt}, oBldcnt = bldcnt, oBldalpha = bldalpha, oBldy = bldy, oBright = masterBright;
+	const u8 oVramC = vramCCr, oVramH = vramHCr;
+	shadowRegs *const oShadow = shadow;
+
+	dispcnt = REG_DISPCNT_SUB;
+	bg0cnt = REG_BG0CNT_SUB;
+	bg1cnt = REG_BG1CNT_SUB;
+	bg2cnt = REG_BG2CNT_SUB;
+	bg3cnt = REG_BG3CNT_SUB;
+	bldcnt = REG_BLDCNT_SUB;
+	bldalpha = REG_BLDALPHA_SUB;
+	bldy = REG_BLDY_SUB;
+	masterBright = *(vu16*)0x0400106C;
+	vramCCr = VRAM_C_CR;
+	vramHCr = VRAM_H_CR;
+	shadow = 0;
+	subPal = BG_PALETTE_SUB;
+	liveSub = true;
+
+	renderSubScreen(dst);
+
+	liveSub = false;
+	subPal = palBak;
+	shadow = oShadow;
+	vramHCr = oVramH;
+	vramCCr = oVramC;
+	masterBright = oBright;
+	bldy = oBldy;
+	bldalpha = oBldalpha;
+	bldcnt = oBldcnt;
+	bg3cnt = oBg[3];
+	bg2cnt = oBg[2];
+	bg1cnt = oBg[1];
+	bg0cnt = oBg[0];
+	dispcnt = oDispcnt;
+}
+
 #define DUAL_SHOTS_TITLE "dual-shots v0.*"
 
 // What the tracking of the sub engine registers is doing, and what to do about it
@@ -799,6 +844,7 @@ static void screenshot(void) {
 	// Select bank
 	u8 cursorPosition = vramBank;
 	u8 units; // 2 for both screens, 1 otherwise
+	bool menuShot = false; // Save the menu screen itself
 	while(1) {
 		units = screenshotMode ? 1 : 2;
 
@@ -811,9 +857,9 @@ static void screenshot(void) {
 		clearScreen(false);
 
 		printCenter(15, 1, (const unsigned char *)DUAL_SHOTS_TITLE, FONT_LIGHT_GRAY, false);
-		printChar(15, 5, '^', FONT_WHITE, false);
+		printChar(15, 5, '^', screenshotMode > 0 ? FONT_WHITE : FONT_LIGHT_GRAY, false);
 		printCenter(15, 6, (const unsigned char *)screenshotModeText[screenshotMode], FONT_WHITE, false);
-		printChar(15, 7, 'v', FONT_WHITE, false);
+		printChar(15, 7, 'v', screenshotMode < 2 ? FONT_WHITE : FONT_LIGHT_GRAY, false);
 
 		toncset16(BG_MAP_RAM_SUB(15) + 0x20 * 9 + 5, '-', 20);
 		printCenter(15, 10, igmText.selectBank, FONT_WHITE, false);
@@ -840,7 +886,7 @@ static void screenshot(void) {
 		print(1, 20, (const unsigned char *)"Y: save screen  X: track regs", FONT_LIGHT_GRAY, false);
 		print(1, 21, (const unsigned char *)"B: back   A: take screenshot", FONT_LIGHT_GRAY, false);
 
-		waitKeys(KEY_UP | KEY_DOWN | KEY_LEFT | KEY_RIGHT | KEY_A | KEY_B | KEY_X);
+		waitKeys(KEY_UP | KEY_DOWN | KEY_LEFT | KEY_RIGHT | KEY_A | KEY_B | KEY_X | KEY_Y);
 
 		if (KEYS & KEY_LEFT) {
 			if(vramBank > 0)
@@ -849,14 +895,24 @@ static void screenshot(void) {
 			if(vramBank < 3)
 				cursorPosition++;
 		} else if (KEYS & KEY_UP) {
-			screenshotMode = (screenshotMode + 2) % 3;
+			if (screenshotMode > 0)
+				screenshotMode--;
 		} else if (KEYS & KEY_DOWN) {
-			screenshotMode = (screenshotMode + 1) % 3;
+			if (screenshotMode < 2)
+				screenshotMode++;
 		#ifndef B4DS
 		} else if ((KEYS & KEY_X) && shadow) {
 			toggleTracking();
+			// Toggle once per press, not on every frame the key is held
+			while (KEYS & KEY_X) {
+				while (REG_VCOUNT != 191) mySwiDelay(100);
+				while (REG_VCOUNT == 191) mySwiDelay(100);
+			}
 		#endif
 		} else if(KEYS & KEY_A && igmText.currentScreenshot + units <= SCREENSHOT_UNITS) {
+			break;
+		} else if(KEYS & KEY_Y && igmText.currentScreenshot < SCREENSHOT_UNITS) {
+			menuShot = true;
 			break;
 		} else if(KEYS & KEY_B) {
 			VRAM_x_CR(vramBank) = vramCr;
@@ -864,8 +920,13 @@ static void screenshot(void) {
 		}
 	}
 
-	clearScreen(false);
-	printCenter(15, 11, (const unsigned char *)"Please wait...", FONT_WHITE, false);
+	// The menu screen is drawn from VRAM below, so leave it as it is for now
+	if (menuShot) {
+		units = 1;
+	} else {
+		clearScreen(false);
+		printCenter(15, 11, (const unsigned char *)"Please wait...", FONT_WHITE, false);
+	}
 
 	#ifdef B4DS
 	codeJumpWord = ce9->prepareScreenshot;
@@ -884,7 +945,8 @@ static void screenshot(void) {
 	u16 *data = bmpBuffer + sizeof(bmpHeader) / sizeof(u16);
 	u16 *secondHalf = data + 256 * 192;
 	u16 *mainDst = data, *subDst = data;
-	if (screenshotMode == 0) {
+	const u8 mode = menuShot ? 3 : screenshotMode; // 0 both, 1 main only, 2 sub only, 3 the menu
+	if (mode == 0) {
 		if (powercnt & POWER_SWAP_LCDS) {
 			mainDst = secondHalf;
 		} else {
@@ -892,7 +954,7 @@ static void screenshot(void) {
 		}
 	}
 
-	if (screenshotMode != 2) {
+	if (mode < 2) {
 		// Backup the VRAM bank in the half that the main screen doesn't use yet
 		u16 *vramBak = (mainDst == data) ? secondHalf : data;
 		tonccpy(vramBak, VRAM_x(vramBank), 0x18000);
@@ -916,7 +978,11 @@ static void screenshot(void) {
 	}
 	VRAM_x_CR(vramBank) = vramCr;
 
-	if (screenshotMode != 1) {
+	if (mode == 3) {
+		renderMenuScreen(data);
+		clearScreen(false);
+		printCenter(15, 11, (const unsigned char *)"Please wait...", FONT_WHITE, false);
+	} else if (mode != 1) {
 		renderSubScreen(subDst);
 	}
 
@@ -927,7 +993,9 @@ static void screenshot(void) {
 	// The padded dual screen BMP takes 2 units
 	// Say why the sub screen may not be exact
 	const char *note = 0;
-	if (screenshotMode != 1) {
+	if (mode == 3) {
+		note = "menu-screen";
+	} else if (mode != 1) {
 		if (dmaToSubRegs()) note = "approx-sub:dma";
 		else if (!(shadow && shadow->state == SHADOW_ON)) note = "approx-sub:no-regs";
 	}
