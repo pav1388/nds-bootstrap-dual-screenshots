@@ -724,6 +724,52 @@ static bool dmaToSubRegs(void) {
 	return false;
 }
 
+#define DUAL_SHOTS_TITLE "dual-shots v0.*"
+
+// What the tracking of the sub engine registers is doing, and what to do about it
+static void drawTrackStatus(void) {
+	#define TEXT(s) ((const unsigned char *)(s))
+	if (!shadow) {
+		printCenter(15, 15, TEXT("Sub regs: not in this build"), FONT_LIGHT_GRAY, false);
+		return;
+	}
+
+	#ifndef B4DS
+	const u32 state = shadow->state;
+	const bool on = state == SHADOW_ON;
+	print(3, 15, TEXT("X: Track sub regs"), FONT_WHITE, false);
+	print(21, 15, TEXT(on ? "[ON]" : state == SHADOW_OFF ? "[OFF]" : "[STOP]"), on ? FONT_LIME : state == SHADOW_OFF ? FONT_LIGHT_GRAY : FONT_RED, false);
+
+	if (on) {
+		u32 seen = 0;
+		for (int i = 0; i < 2; i++) {
+			for (u32 v = shadow->seen[i]; v; v &= v - 1) seen++;
+		}
+		if (seen) {
+			print(3, 16, TEXT("Registers written:"), FONT_LIME, false);
+			printDec(22, 16, seen, 2, FONT_LIME, false);
+		} else {
+			print(3, 16, TEXT("No writes seen yet"), FONT_LIGHT_GRAY, false);
+		}
+		if (dmaToSubRegs()) print(3, 17, TEXT("DMA writes can't be tracked"), FONT_LIGHT_GRAY, false);
+	} else if (state == SHADOW_FAILED) {
+		print(3, 16, TEXT("Stopped: unsupported store"), FONT_RED, false);
+		print(1, 17, TEXT("PC:"), FONT_LIGHT_GRAY, false);
+		printHex(4, 17, shadow->failPc, 4, FONT_WHITE, false);
+		print(14, 17, TEXT("OP:"), FONT_LIGHT_GRAY, false);
+		printHex(17, 17, shadow->failIns, 4, FONT_WHITE, false);
+	} else if (state == SHADOW_LOST) {
+		print(3, 16, TEXT("Stopped: game took the region"), FONT_RED, false);
+		print(3, 17, TEXT("Press X to start again"), FONT_LIGHT_GRAY, false);
+	} else if (!trackRegion) {
+		print(3, 16, TEXT("No free MPU region found"), FONT_RED, false);
+	} else {
+		print(3, 16, TEXT("Press X, play, then come back"), FONT_LIGHT_GRAY, false);
+	}
+	#endif
+	#undef TEXT
+}
+
 static void screenshot(void) {
 	// Try to find the safest bank to capture to
 	u8 vramBank = 2;
@@ -764,13 +810,16 @@ static void screenshot(void) {
 
 		clearScreen(false);
 
+		printCenter(15, 0, (const unsigned char *)DUAL_SHOTS_TITLE, FONT_LIGHT_GRAY, false);
 		printChar(15, 5, '^', FONT_WHITE, false);
 		printCenter(15, 6, (const unsigned char *)screenshotModeText[screenshotMode], FONT_WHITE, false);
 		printChar(15, 7, 'v', FONT_WHITE, false);
 
 		toncset16(BG_MAP_RAM_SUB(15) + 0x20 * 9 + 5, '-', 20);
 		printCenter(15, 10, igmText.selectBank, FONT_WHITE, false);
+		printChar(13, 12, '<', vramBank > 0 ? FONT_WHITE : FONT_LIGHT_GRAY, false);
 		printChar(15, 12, 'A' + vramBank, FONT_LIGHT_BLUE, false);
+		printChar(17, 12, '>', vramBank < 3 ? FONT_WHITE : FONT_LIGHT_GRAY, false);
 		toncset16(BG_MAP_RAM_SUB(15) + 0x20 * 13 + 5, '-', 20);
 
 		FontPalette color = igmText.currentScreenshot + units > SCREENSHOT_UNITS ? FONT_RED : FONT_LIME;
@@ -787,26 +836,9 @@ static void screenshot(void) {
 
 		}
 
-		#ifndef B4DS
-		if (shadow) {
-			// Tracking of the sub engine registers, for scrolling, windows and so on
-			const bool on = shadow->state == SHADOW_ON;
-			if (on || trackRegion) {
-				print(3, 17, (const unsigned char *)"X: Track sub regs", FONT_WHITE, false);
-				print(21, 17, (const unsigned char *)(on ? "ON" : shadow->state == SHADOW_OFF ? "OFF" : "STOP"), on ? FONT_LIME : FONT_LIGHT_GRAY, false);
-			} else {
-				printCenter(15, 17, (const unsigned char *)"No free MPU region", FONT_LIGHT_GRAY, false);
-			}
-			if (on) {
-				u32 seen = 0;
-				for (int i = 0; i < 2; i++) {
-					for (u32 v = shadow->seen[i]; v; v &= v - 1) seen++;
-				}
-				print(3, 18, (const unsigned char *)"Registers written:", FONT_LIGHT_GRAY, false);
-				printDec(22, 18, seen, 2, FONT_LIGHT_GRAY, false);
-			}
-		}
-		#endif
+		drawTrackStatus();
+		printCenter(15, 19, (const unsigned char *)"^v: screens  <>: bank", FONT_LIGHT_GRAY, false);
+		printCenter(15, 20, (const unsigned char *)"A: take  B: back  X: sub regs", FONT_LIGHT_GRAY, false);
 
 		waitKeys(KEY_UP | KEY_DOWN | KEY_LEFT | KEY_RIGHT | KEY_A | KEY_B | KEY_X);
 
@@ -831,6 +863,9 @@ static void screenshot(void) {
 			return;
 		}
 	}
+
+	clearScreen(false);
+	printCenter(15, 11, (const unsigned char *)"Please wait...", FONT_WHITE, false);
 
 	#ifdef B4DS
 	codeJumpWord = ce9->prepareScreenshot;
