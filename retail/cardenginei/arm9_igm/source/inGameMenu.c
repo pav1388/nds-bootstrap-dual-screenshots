@@ -508,6 +508,12 @@ static u16 fade555(u16 c, int y, bool up) {
 	return r;
 }
 
+// If a window coordinate register (start in the high byte, end in the low one) holds p
+static bool inWindowRange(u16 reg, int p) {
+	const int start = reg >> 8, end = reg & 255;
+	return start <= end ? (p >= start && p < end) : (p >= start || p < end);
+}
+
 // Sub screen as the game showed it, in RGB565 and upside down like BMP data
 static void renderSubScreen(u16 *dst) {
 	if ((dispcnt & 0x80) || !(dispcnt & 0x30000)) { // Forced blank or display off
@@ -551,18 +557,36 @@ static void renderSubScreen(u16 *dst) {
 		}
 	}
 
+	// Windows 0 and 1 are only known from the shadow registers (the OBJ window isn't drawn)
+	const bool windows = shadow && (dispcnt & 0x6000);
+	const u16 winH[2] = {shadowReg(0x04001040, 0), shadowReg(0x04001042, 0)};
+	const u16 winV[2] = {shadowReg(0x04001044, 0), shadowReg(0x04001046, 0)};
+	const u16 winIn = shadowReg(0x04001048, *(vu16*)0x04001048), winOut = shadowReg(0x0400104A, *(vu16*)0x0400104A);
+
 	const int effect = (bldcnt >> 6) & 3; // 1 alpha blending, 2 brighten, 3 darken
 	for (int y = 0; y < 192; y++) {
 		u16 *row = dst + (191 - y) * 256;
 		if (dispcnt & 0x1000) renderObjLine(y);
 		else toncset(objLine, 0, sizeof(objLine));
 
+		const bool inY[2] = {inWindowRange(winV[0], y), inWindowRange(winV[1], y)};
+
 		for (int x = 0; x < 256; x++) {
+			// What the window the pixel is in shows: BG0-3, sprites, effects
+			int mask = 0x3F;
+			if (windows) {
+				if ((dispcnt & 0x2000) && inY[0] && inWindowRange(winH[0], x)) mask = winIn;
+				else if ((dispcnt & 0x4000) && inY[1] && inWindowRange(winH[1], x)) mask = winIn >> 8;
+				else mask = winOut;
+				mask &= 0x3F;
+			}
+			const int fx = (mask & 0x20) ? effect : 0;
+
 			// The two front most pixels, as blending needs them: colour and layer (BG0-3, 4 sprite, 5 backdrop)
 			u16 col[2] = {palBak[0], palBak[0]};
-			int lay[2] = {5, 5}, found = 0, want = effect == 1 ? 2 : 1;
+			int lay[2] = {5, 5}, found = 0, want = fx == 1 ? 2 : 1;
 			bool semi = false;
-			u32 obj = objLine[x];
+			u32 obj = (mask & 0x10) ? objLine[x] : 0;
 			for (int j = 0; j <= count && found < want; j++) {
 				const int i = j < count ? order[j] : 4; // 4 is after the last BG
 				if (obj && (i == 4 || ((obj >> 16) & 3) <= (cnts[i] & 3))) { // Sprite in front
@@ -577,6 +601,7 @@ static void renderSubScreen(u16 *dst) {
 					if (found == want) break;
 				}
 				if (i == 4) break;
+				if (!((mask >> i) & 1)) continue;
 				const int pixel = types[i] == 1 ? textBgPixel(i, cnts[i], x, y) : rotBgPixel(i, cnts[i], types[i] == 3, x, y);
 				if (pixel >= 0) {
 					lay[found] = i;
@@ -585,12 +610,12 @@ static void renderSubScreen(u16 *dst) {
 			}
 
 			u16 color = col[0];
-			if ((semi || (effect == 1 && ((bldcnt >> lay[0]) & 1))) && ((bldcnt >> (8 + lay[1])) & 1)) {
+			if ((semi || (fx == 1 && ((bldcnt >> lay[0]) & 1))) && ((bldcnt >> (8 + lay[1])) & 1)) {
 				int eva = bldalpha & 31, evb = (bldalpha >> 8) & 31;
 				if (!bldalpha) eva = evb = 8; // Not known, half and half
 				color = blend555(col[0], col[1], eva > 16 ? 16 : eva, evb > 16 ? 16 : evb);
-			} else if (effect >= 2 && ((bldcnt >> lay[0]) & 1)) {
-				color = fade555(color, bldy & 31, effect == 2);
+			} else if (fx >= 2 && ((bldcnt >> lay[0]) & 1)) {
+				color = fade555(color, bldy & 31, fx == 2);
 			}
 			if (masterBright & 0xC000) color = fade555(color, masterBright & 31, (masterBright >> 14) == 1);
 			row[x] = toRgb565(color);
