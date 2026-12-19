@@ -39,6 +39,23 @@
 #include "cardengine_header_arm9.h"
 #include "unpatched_funcs.h"
 
+#if !defined(DLDI) && !defined(GSDD) && !defined(B4DS)
+#include "shadow_regs.h"
+extern shadowRegs shadowData;
+extern void shadowEnter(void);
+extern void shadowLeave(void);
+extern void shadowRearm(void);
+extern u32 shadowDperm(u32 perms);
+#define SHADOW_PTR (&shadowData)
+#else
+#define shadowEnter()
+#define shadowLeave()
+#define shadowRearm()
+#define shadowDperm(perms) (perms)
+#define SHADOW_PTR 0
+#endif
+
+
 #define saveOnFlashcard BIT(0)
 #define ROMinRAM BIT(1)
 #define pingIpc BIT(3)
@@ -756,7 +773,7 @@ void setB(int arg1, int arg2) {
 //extern void region2Disable();
 
 // Required for proper access to the extra DSi RAM
-extern void debugRamMpuFix();
+extern void debugRamMpuFix(u32 perms);
 
 // Revert region 0 patch
 extern void region0Fix();
@@ -773,6 +790,7 @@ static inline void applyColorLut(bool processExtPalettes) {
 
 void cardRead(u32* cacheStruct, u8* dst0, u32 src0, u32 len0) {
 	//nocashMessage("\narm9 cardRead\n");
+	shadowRearm(); // Games load when they change scenes, and may have changed the MPU
 	#ifdef TWLSDK
 	u32 src = src0;
 	u8* dst = dst0;
@@ -796,7 +814,7 @@ void cardRead(u32* cacheStruct, u8* dst0, u32 src0, u32 len0) {
 	initialize();
 
 	if (!(ce9->valueBits & isSdk5)) {
-		debugRamMpuFix();
+		debugRamMpuFix(shadowDperm(0x15111111)); // Writes all the permissions, the dump's region keeps its own
 	}
 
 	vu32* volatile cardStruct = (vu32* volatile)ce9->cardStruct0;
@@ -1543,6 +1561,7 @@ extern void reset(u32 param, u32 tid2);
 
 void inGameMenu(s32* exRegisters) {
 	int oldIME = enterCriticalSection();
+	shadowEnter();
 
 	while (sharedAddr[5] != 0x4C4D4749) { // 'IGML'
 		while (REG_VCOUNT != 191) swiDelay(100);
@@ -1561,7 +1580,7 @@ void inGameMenu(s32* exRegisters) {
 
 	*(u32*)(INGAME_MENU_LOCATION + IGM_TEXT_SIZE_ALIGNED) = (u32)sharedAddr;
 	volatile u32 (*inGameMenu)(s32*, u32, s32*, void*) = (volatile void*)INGAME_MENU_LOCATION + IGM_ENTRY;
-	const u32 res = (*inGameMenu)(&ce9->mainScreen, ce9->consoleModel, exRegisters, 0);
+	const u32 res = (*inGameMenu)(&ce9->mainScreen, ce9->consoleModel, exRegisters, SHADOW_PTR);
 
 	while (sharedAddr[5] != 0x4C4D4749) { // 'IGML'
 		while (REG_VCOUNT != 191) swiDelay(100);
@@ -1595,6 +1614,7 @@ void inGameMenu(s32* exRegisters) {
 	#endif
 	}
 
+	shadowLeave();
 	leaveCriticalSection(oldIME);
 }
 
@@ -1730,6 +1750,7 @@ u32 myIrqEnable(u32 irq) {
 	#else
 
 	int oldIME = enterCriticalSection();
+	shadowRearm();
 
 	#ifdef TWLSDK
 	if (!(ce9->valueBits & dsiBios) && *(u32*)0x02F70000 == 0xEA00002E) {
