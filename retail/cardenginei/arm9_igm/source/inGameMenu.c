@@ -53,7 +53,7 @@ static u16 shadowReg(u32 addr, u16 def) {
 
 // Screenshot mode: 0 = both screens, 1 = main only, 2 = sub only
 static u8 screenshotMode;
-static const char *const screenshotModeText[] = {"Both screens", "Main only", "Sub only"};
+static const char *const screenshotModeText[] = {"Screen: both", "Screen: main only", "Screen: sub only"};
 
 #ifndef B4DS
 static u16* bmpBuffer = (u16*)(INGAME_MENU_EXT_LOCATION + 0x200);
@@ -730,15 +730,15 @@ static bool dmaToSubRegs(void) {
 static void drawTrackStatus(void) {
 	#define TEXT(s) ((const unsigned char *)(s))
 	if (!shadow) {
-		printCenter(15, 15, TEXT("Sub regs: not in this build"), FONT_LIGHT_GRAY, false);
+		printCenter(15, 16, TEXT("Sub regs: not in this build"), FONT_LIGHT_GRAY, false);
 		return;
 	}
 
 	#ifndef B4DS
 	const u32 state = shadow->state;
 	const bool on = state == SHADOW_ON;
-	print(3, 15, TEXT("X: Track sub regs"), FONT_WHITE, false);
-	print(21, 15, TEXT(on ? "[ON]" : state == SHADOW_OFF ? "[OFF]" : "[STOP]"), on ? FONT_LIME : state == SHADOW_OFF ? FONT_LIGHT_GRAY : FONT_RED, false);
+	print(3, 16, TEXT("X: Track sub regs"), FONT_WHITE, false);
+	print(21, 16, TEXT(on ? "[ON]" : state == SHADOW_OFF ? "[OFF]" : "[STOP]"), on ? FONT_LIME : state == SHADOW_OFF ? FONT_LIGHT_GRAY : FONT_RED, false);
 
 	if (on) {
 		u32 seen = 0;
@@ -746,25 +746,25 @@ static void drawTrackStatus(void) {
 			for (u32 v = shadow->seen[i]; v; v &= v - 1) seen++;
 		}
 		if (seen) {
-			print(3, 16, TEXT("Registers written:"), FONT_LIME, false);
-			printDec(22, 16, seen, 2, FONT_LIME, false);
+			print(3, 17, TEXT("Registers written:"), FONT_LIME, false);
+			printDec(22, 17, seen, 2, FONT_LIME, false);
 		} else {
-			print(3, 16, TEXT("No writes seen yet"), FONT_LIGHT_GRAY, false);
+			print(3, 17, TEXT("No writes seen yet"), FONT_LIGHT_GRAY, false);
 		}
-		if (dmaToSubRegs()) print(3, 17, TEXT("DMA writes can't be tracked"), FONT_LIGHT_GRAY, false);
+		if (dmaToSubRegs()) print(3, 18, TEXT("DMA writes can't be tracked"), FONT_LIGHT_GRAY, false);
 	} else if (state == SHADOW_FAILED) {
-		print(3, 16, TEXT("Stopped: unsupported store"), FONT_RED, false);
-		print(1, 17, TEXT("PC:"), FONT_LIGHT_GRAY, false);
-		printHex(4, 17, shadow->failPc, 4, FONT_WHITE, false);
-		print(14, 17, TEXT("OP:"), FONT_LIGHT_GRAY, false);
-		printHex(17, 17, shadow->failIns, 4, FONT_WHITE, false);
+		print(3, 17, TEXT("Stopped: unsupported store"), FONT_RED, false);
+		print(1, 18, TEXT("PC:"), FONT_LIGHT_GRAY, false);
+		printHex(4, 18, shadow->failPc, 4, FONT_WHITE, false);
+		print(14, 18, TEXT("OP:"), FONT_LIGHT_GRAY, false);
+		printHex(17, 18, shadow->failIns, 4, FONT_WHITE, false);
 	} else if (state == SHADOW_LOST) {
-		print(3, 16, TEXT("Stopped: game took the region"), FONT_RED, false);
-		print(3, 17, TEXT("Press X to start again"), FONT_LIGHT_GRAY, false);
+		print(3, 17, TEXT("Stopped: game took the region"), FONT_RED, false);
+		print(3, 18, TEXT("Press X to start again"), FONT_LIGHT_GRAY, false);
 	} else if (!trackRegion) {
-		print(3, 16, TEXT("No free MPU region found"), FONT_RED, false);
+		print(3, 17, TEXT("No free MPU region found"), FONT_RED, false);
 	} else {
-		print(3, 16, TEXT("Press X, play, then come back"), FONT_LIGHT_GRAY, false);
+		print(3, 17, TEXT("Press X, play, then come back"), FONT_LIGHT_GRAY, false);
 	}
 	#endif
 	#undef TEXT
@@ -810,7 +810,7 @@ static void screenshot(void) {
 
 		clearScreen(false);
 
-		printCenter(15, 0, (const unsigned char *)DUAL_SHOTS_TITLE, FONT_LIGHT_GRAY, false);
+		printCenter(15, 1, (const unsigned char *)DUAL_SHOTS_TITLE, FONT_LIGHT_GRAY, false);
 		printChar(15, 5, '^', FONT_WHITE, false);
 		printCenter(15, 6, (const unsigned char *)screenshotModeText[screenshotMode], FONT_WHITE, false);
 		printChar(15, 7, 'v', FONT_WHITE, false);
@@ -837,8 +837,8 @@ static void screenshot(void) {
 		}
 
 		drawTrackStatus();
-		printCenter(15, 19, (const unsigned char *)"^v: screens  <>: bank", FONT_LIGHT_GRAY, false);
-		printCenter(15, 20, (const unsigned char *)"A: take  B: back  X: sub regs", FONT_LIGHT_GRAY, false);
+		print(1, 20, (const unsigned char *)"Y: save screen  X: track regs", FONT_LIGHT_GRAY, false);
+		print(1, 21, (const unsigned char *)"B: back   A: take screenshot", FONT_LIGHT_GRAY, false);
 
 		waitKeys(KEY_UP | KEY_DOWN | KEY_LEFT | KEY_RIGHT | KEY_A | KEY_B | KEY_X);
 
