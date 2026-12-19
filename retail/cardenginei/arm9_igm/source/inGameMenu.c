@@ -429,6 +429,7 @@ static int rotBgPixel(int i, u16 cnt, bool ext, int x, int y) {
 	return idx ? palBak[idx] : -1;
 }
 
+static u16 subMosaic; // MOSAIC: BG horizontal and vertical size - 1, then the same for sprites, 4 bits each
 static u32 objLine[256]; // Sprite pixels of a line: colour | priority << 16 | semi transparent << 18 | 1 << 19, 0 for none
 static bool objExtPal; // Sprites use the extended palettes in VRAM I, mapped as LCD
 
@@ -448,7 +449,7 @@ static void renderObjLine(int y) {
 
 		const int w = sizes[a0 >> 14][a1 >> 14][0], h = sizes[a0 >> 14][a1 >> 14][1];
 		const int bw = (a0 & 0x300) == 0x300 ? w * 2 : w, bh = (a0 & 0x300) == 0x300 ? h * 2 : h; // Double size
-		const int ry = (y - a0) & 255;
+		const int ry = ((a0 & 0x1000 ? y - y % (((subMosaic >> 12) & 15) + 1) : y) - a0) & 255; // Mosaic uses the first line of its block
 		if (ry >= bh) continue;
 		int ox = a1 & 511;
 		if (ox >= 256) ox -= 512;
@@ -457,10 +458,15 @@ static void renderObjLine(int y) {
 			const int px = ox + sx;
 			if (px < 0 || px > 255) continue;
 
-			int u = (a1 & 0x1000) ? w - 1 - sx : sx, v = (a1 & 0x2000) ? h - 1 - ry : ry;
+			int msx = sx; // Mosaic uses the first pixel of its block
+			if (a0 & 0x1000) {
+				msx = px - px % (((subMosaic >> 8) & 15) + 1) - ox;
+				if (msx < 0) msx = 0;
+			}
+			int u = (a1 & 0x1000) ? w - 1 - msx : msx, v = (a1 & 0x2000) ? h - 1 - ry : ry;
 			if (rot) {
 				const s16 *par = (s16*)oam + ((a1 >> 9) & 31) * 16 + 3;
-				const int dx = sx - bw / 2, dy = ry - bh / 2;
+				const int dx = msx - bw / 2, dy = ry - bh / 2;
 				u = ((par[0] * dx + par[4] * dy) >> 8) + w / 2;
 				v = ((par[8] * dx + par[12] * dy) >> 8) + h / 2;
 				if (u < 0 || u >= w || v < 0 || v >= h) continue;
@@ -557,6 +563,7 @@ static void renderSubScreen(u16 *dst) {
 		}
 	}
 
+	subMosaic = shadowReg(0x0400104C, 0);
 	// Windows 0 and 1 are only known from the shadow registers (the OBJ window isn't drawn)
 	const bool windows = shadow && (dispcnt & 0x6000);
 	const u16 winH[2] = {shadowReg(0x04001040, 0), shadowReg(0x04001042, 0)};
@@ -602,7 +609,12 @@ static void renderSubScreen(u16 *dst) {
 				}
 				if (i == 4) break;
 				if (!((mask >> i) & 1)) continue;
-				const int pixel = types[i] == 1 ? textBgPixel(i, cnts[i], x, y) : rotBgPixel(i, cnts[i], types[i] == 3, x, y);
+				int mx = x, my = y; // Mosaic uses the first pixel of its block
+				if (cnts[i] & 0x40) {
+					mx -= x % ((subMosaic & 15) + 1);
+					my -= y % (((subMosaic >> 4) & 15) + 1);
+				}
+				const int pixel = types[i] == 1 ? textBgPixel(i, cnts[i], mx, my) : rotBgPixel(i, cnts[i], types[i] == 3, mx, my);
 				if (pixel >= 0) {
 					lay[found] = i;
 					col[found++] = pixel;
