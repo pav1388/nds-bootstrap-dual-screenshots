@@ -296,8 +296,8 @@ bool boolQuestion(const unsigned char *str) {
 #define VRAM_x(bank) ((u16*)(0x6800000 + (0x0020000 * (bank))))
 #define VRAM_x_CR(bank) (((vu8*)0x04000240)[bank])
 
-// Tar header of screenshotNN.bmp, unit is the first unit used by the entry
-static void makeTarHeader(u8 *header, u32 unit, u32 size) {
+// Tar header of screenshotNN.bmp, unit is the first unit used by the entry, note goes in the user name field
+static void makeTarHeader(u8 *header, u32 unit, u32 size, const char *note) {
 	toncset(header, 0, 0x200);
 	tonccpy(header, "screenshot", 10);
 	header[10] = '0' + (unit + 1) / 10;
@@ -311,6 +311,9 @@ static void makeTarHeader(u8 *header, u32 unit, u32 size) {
 	tonccpy(header + 136, "14100616562", 11); // Modification time
 	header[156] = '0'; // Regular file
 	tonccpy(header + 257, "ustar\0" "00", 8); // Magic and version
+	for (int i = 0; note && note[i] && i < 31; i++) {
+		header[265 + i] = note[i];
+	}
 
 	// Checksum, the field itself counts as spaces
 	toncset(header + 148, ' ', 8);
@@ -713,6 +716,14 @@ static void toggleTracking(void) {
 }
 #endif
 
+// If a DMA channel is set up to write to the registers of the sub engine, which tracking can't see
+static bool dmaToSubRegs(void) {
+	for (int i = 0; i < 4; i++) {
+		if ((((vu32*)0x040000B8)[i * 3] & 0x80000000) && ((vu32*)0x040000B4)[i * 3] - SHADOW_PAGE < 0x70) return true;
+	}
+	return false;
+}
+
 static void screenshot(void) {
 	// Try to find the safest bank to capture to
 	u8 vramBank = 2;
@@ -879,7 +890,13 @@ static void screenshot(void) {
 	toncset(end, 0, units * SCREENSHOT_UNIT + 0x400 - ((u8*)end - tarHeader));
 
 	// The padded dual screen BMP takes 2 units
-	makeTarHeader(tarHeader, igmText.currentScreenshot, units == 1 ? 0x18046 : 0x30446);
+	// Say why the sub screen may not be exact
+	const char *note = 0;
+	if (screenshotMode != 1) {
+		if (dmaToSubRegs()) note = "approx-sub:dma";
+		else if (!(shadow && shadow->state == SHADOW_ON)) note = "approx-sub:no-regs";
+	}
+	makeTarHeader(tarHeader, igmText.currentScreenshot, units == 1 ? 0x18046 : 0x30446, note);
 	tonccpy(bmpBuffer, bmpHeader, sizeof(bmpHeader));
 	if (units == 2) {
 		bmpBuffer[1] = 0x0446; // File size
