@@ -466,8 +466,8 @@ static void renderObjLine(int y) {
 	for (int n = 0; n < 128; n++) {
 		const u16 a0 = oam[n * 4], a1 = oam[n * 4 + 1], a2 = oam[n * 4 + 2];
 		const bool rot = a0 & 0x100, c256 = a0 & 0x2000;
-		const int mode = (a0 >> 10) & 3; // 0 normal, 1 semi transparent, others not drawn
-		if ((!rot && (a0 & 0x200)) || mode > 1 || (a0 >> 14) == 3) continue;
+		const int mode = (a0 >> 10) & 3; // 0 normal, 1 semi transparent, 3 bitmap, 2 (OBJ window) not drawn
+		if ((!rot && (a0 & 0x200)) || mode == 2 || (a0 >> 14) == 3) continue;
 
 		const int w = sizes[a0 >> 14][a1 >> 14][0], h = sizes[a0 >> 14][a1 >> 14][1];
 		const int bw = (a0 & 0x300) == 0x300 ? w * 2 : w, bh = (a0 & 0x300) == 0x300 ? h * 2 : h; // Double size
@@ -494,23 +494,34 @@ static void renderObjLine(int y) {
 				if (u < 0 || u >= w || v < 0 || v >= h) continue;
 			}
 
-			const u32 tile = a2 & 0x3FF, bytes = c256 ? 64 : 32;
-			const u32 off = ((dispcnt & 0x10) ? (tile << (5 + ((dispcnt >> 20) & 3))) + ((v >> 3) * (w >> 3) + (u >> 3)) * bytes
-			                                  : tile * 32 + (v >> 3) * 1024 + (u >> 3) * bytes) & 0x1FFFF;
 			u16 color;
-			int idx;
-			if (c256) {
-				idx = gfx[off + (v & 7) * 8 + (u & 7)];
-				color = objExtPal ? VRAM_x(5)[(a2 >> 12) * 256 + idx] : pal[idx];
+			int idx = 1, omode = mode;
+			if (mode == 3) {
+				// Direct colour bitmap, bit 15 set for a pixel that is drawn. Its alpha is in the palette bits:
+				// 0 not drawn, 15 opaque, anything else is taken as semi transparent
+				const u32 tile = a2 & 0x3FF, alpha = a2 >> 12, wd = (dispcnt & 0x20) ? 256 : 128;
+				const u32 boff = (dispcnt & 0x40) ? tile * ((dispcnt & 0x400000) ? 256 : 128) + (v * w + u) * 2
+				                                  : ((((tile >> (wd == 256 ? 5 : 4)) * 8 + v) * wd) + (tile & (wd / 8 - 1)) * 8 + u) * 2;
+				color = *(u16*)(gfx + (boff & 0x1FFFE));
+				if (!alpha || !(color & 0x8000)) continue;
+				omode = alpha == 15 ? 0 : 1;
 			} else {
-				idx = gfx[off + (v & 7) * 4 + ((u & 7) >> 1)];
-				idx = (u & 1) ? idx >> 4 : idx & 15;
-				color = pal[(a2 >> 12) * 16 + idx];
+				const u32 tile = a2 & 0x3FF, bytes = c256 ? 64 : 32;
+				const u32 off = ((dispcnt & 0x10) ? (tile << (5 + ((dispcnt >> 20) & 3))) + ((v >> 3) * (w >> 3) + (u >> 3)) * bytes
+				                                  : tile * 32 + (v >> 3) * 1024 + (u >> 3) * bytes) & 0x1FFFF;
+				if (c256) {
+					idx = gfx[off + (v & 7) * 8 + (u & 7)];
+					color = objExtPal ? VRAM_x(5)[(a2 >> 12) * 256 + idx] : pal[idx];
+				} else {
+					idx = gfx[off + (v & 7) * 4 + ((u & 7) >> 1)];
+					idx = (u & 1) ? idx >> 4 : idx & 15;
+					color = pal[(a2 >> 12) * 16 + idx];
+				}
 			}
 
 			const u32 prio = (a2 >> 10) & 3;
 			if (idx && (!objLine[px] || prio < ((objLine[px] >> 16) & 3)))
-				objLine[px] = (color & 0x7FFF) | prio << 16 | mode << 18 | 1 << 19;
+				objLine[px] = (color & 0x7FFF) | prio << 16 | omode << 18 | 1 << 19;
 		}
 	}
 }
