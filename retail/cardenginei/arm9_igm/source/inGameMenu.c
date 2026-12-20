@@ -812,6 +812,7 @@ static void renderMenuScreen(u16 *dst) {
 }
 
 #define DUAL_SHOTS_TITLE "dual-shots v0.3"
+#define DUAL_SHOTS_DEBUG // Shows registers in the screenshot menu, remove when done
 
 // What the tracking of the sub engine registers is doing, and what to do about it
 static void drawTrackStatus(void) {
@@ -928,6 +929,16 @@ static void screenshot(void) {
 		drawTrackStatus();
 		print(1, 20, (const unsigned char *)"Y: save screen  X: track regs", FONT_LIGHT_GRAY, false);
 		print(1, 21, (const unsigned char *)"B: back   A: take screenshot", FONT_LIGHT_GRAY, false);
+
+		#ifdef DUAL_SHOTS_DEBUG
+		// Registers as they were when the menu opened, to see how a game sets up its screens
+		#define DBG(x, y, t, v, b) print(x, y, (const unsigned char *)t, FONT_LIGHT_GRAY, false); printHex((x) + 1, y, v, b, FONT_WHITE, false)
+		DBG(0, 19, "G", bg0cnt, 2); printHex(6, 19, bg1cnt, 2, FONT_WHITE, false); printHex(11, 19, bg2cnt, 2, FONT_WHITE, false); printHex(16, 19, bg3cnt, 2, FONT_WHITE, false);
+		DBG(21, 19, "K", REG_DISPCAPCNT, 4);
+		DBG(0, 22, "M", REG_DISPCNT, 4); DBG(11, 22, "S", dispcnt, 4); DBG(22, 22, "P", powercnt, 2);
+		DBG(0, 23, "A", VRAM_A_CR, 1); DBG(5, 23, "B", VRAM_B_CR, 1); DBG(10, 23, "C", vramCCr, 1);
+		DBG(15, 23, "D", VRAM_D_CR, 1); DBG(20, 23, "H", vramHCr, 1); DBG(25, 23, "I", VRAM_I_CR, 1);
+		#endif
 
 		waitKeys(KEY_UP | KEY_DOWN | KEY_LEFT | KEY_RIGHT | KEY_A | KEY_B | KEY_X | KEY_Y);
 
