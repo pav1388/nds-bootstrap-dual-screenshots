@@ -39,8 +39,8 @@
 #include "cardengine_header_arm9.h"
 #include "unpatched_funcs.h"
 
-#if !defined(DLDI) && !defined(GSDD) && !defined(B4DS)
 #include "shadow_regs.h"
+#ifdef SHADOW_TRACK
 extern shadowRegs shadowData;
 extern void shadowEnter(void);
 extern void shadowLeave(void);

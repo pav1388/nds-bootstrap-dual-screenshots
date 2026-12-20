@@ -1,5 +1,6 @@
 // CP15 and CPSR access for shadow.c, which is Thumb and can't do these
-#if (!defined(DLDI) && !defined(GSDD) && !defined(B4DS))
+#include "shadow_regs.h"
+#ifdef SHADOW_TRACK
 
 #include <nds/ndstypes.h>
 

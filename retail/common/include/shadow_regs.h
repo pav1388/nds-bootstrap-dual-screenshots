@@ -3,6 +3,11 @@
 
 #include <nds/ndstypes.h>
 
+// Builds that have the shadow copy. The DLDI, GSDD and B4DS ones have no room, but the TWLSDK DLDI ones do.
+#if !defined(GSDD) && !defined(B4DS) && (!defined(DLDI) || defined(TWLSDK))
+#define SHADOW_TRACK
+#endif
+
 // Shadow copy of the write-only registers of the sub 2D engine (0x04001000-0x0400106F).
 //
 // A free MPU region is mapped over the page 0x04001000 and made read-only while the game runs. Every

@@ -9,9 +9,10 @@
 // All that's done here is switching its permissions between read-only (trapping) and read/write (menu open,
 // or the trap doing the store), so no CP15 region register is needed here.
 //
-// Not compiled in the DLDI and GSDD builds (no room); there exceptionHandler.s finds no shadowTrap.
+// Not compiled in the DLDI (except TWLSDK), GSDD and B4DS builds (no room); there exceptionHandler.s finds no shadowTrap.
 
-#if (!defined(DLDI) && !defined(GSDD) && !defined(B4DS)) || defined(SHADOW_HOST_TEST)
+#include "shadow_regs.h"
+#if defined(SHADOW_TRACK) || defined(SHADOW_HOST_TEST)
 
 #pragma GCC optimize ("Os") // Space is tight in the main build
 
