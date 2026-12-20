@@ -823,7 +823,7 @@ static void renderMenuScreen(u16 *dst) {
 }
 
 #define DUAL_SHOTS_TITLE "dual-shots v0.3"
-#define DUAL_SHOTS_DEBUG // Shows registers in the screenshot menu, remove when done
+//#define DUAL_SHOTS_DEBUG // Uncomment to show the registers from when the menu opened in the screenshot menu
 
 // What the tracking of the sub engine registers is doing, and what to do about it
 static void drawTrackStatus(void) {
