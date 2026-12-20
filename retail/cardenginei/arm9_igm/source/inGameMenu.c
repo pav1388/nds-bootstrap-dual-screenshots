@@ -243,6 +243,16 @@ static void printBattery(void) {
 }
 #endif
 
+// Wait until the keys have been up for a few frames, so that a key held from before, or still held after
+// it was used, isn't taken as a new press
+static void waitRelease(u16 keys) {
+	for (int up = 0; up < 3;) {
+		while (REG_VCOUNT != 191) mySwiDelay(100);
+		while (REG_VCOUNT == 191) mySwiDelay(100);
+		up = (KEYS & keys) ? 0 : up + 1;
+	}
+}
+
 static void waitKeys(u16 keys) {
 	// Prevent key repeat for 10 frames
 	for(int i = 0; i < 10 && (KEYS & keys); i++) {
@@ -801,7 +811,7 @@ static void renderMenuScreen(u16 *dst) {
 	dispcnt = oDispcnt;
 }
 
-#define DUAL_SHOTS_TITLE "dual-shots v0.*"
+#define DUAL_SHOTS_TITLE "dual-shots v0.3"
 
 // What the tracking of the sub engine registers is doing, and what to do about it
 static void drawTrackStatus(void) {
@@ -848,6 +858,7 @@ static void drawTrackStatus(void) {
 }
 
 static void screenshot(void) {
+	waitRelease(KEY_A | KEY_B | KEY_X | KEY_Y); // The key that opened this may still be down
 	// Try to find the safest bank to capture to
 	u8 vramBank = 2;
 	if((VRAM_D_CR & 1) == 0) {
@@ -935,11 +946,7 @@ static void screenshot(void) {
 		#ifndef B4DS
 		} else if ((KEYS & KEY_X) && shadow) {
 			toggleTracking();
-			// Toggle once per press, not on every frame the key is held
-			while (KEYS & KEY_X) {
-				while (REG_VCOUNT != 191) mySwiDelay(100);
-				while (REG_VCOUNT == 191) mySwiDelay(100);
-			}
+			waitRelease(KEY_X); // Toggle once per press, not on every frame the key is held
 		#endif
 		} else if(KEYS & KEY_A && igmText.currentScreenshot + units <= SCREENSHOT_UNITS) {
 			break;
@@ -948,6 +955,7 @@ static void screenshot(void) {
 			break;
 		} else if(KEYS & KEY_B) {
 			VRAM_x_CR(vramBank) = vramCr;
+			waitRelease(KEY_B); // Or the menu this goes back to takes it as its own B
 			return;
 		}
 	}
@@ -1056,6 +1064,7 @@ static void screenshot(void) {
 	DC_InvalidateRange(&igmText.currentScreenshot, 1);
 	DC_InvalidateRange((char*)INGAME_MENU_EXT_LOCATION, 0x40000);
 	#endif
+	waitRelease(KEY_A | KEY_Y); // Or the menu this goes back to opens the screenshot menu again
 }
 
 static void manual(void) {
