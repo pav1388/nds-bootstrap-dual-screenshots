@@ -1005,7 +1005,17 @@ static void screenshot(void) {
 		}
 	}
 
-	if (mode < 2) {
+	if (mode < 2 && ((REG_DISPCNT >> 16) & 3) == 2) {
+		// The main engine shows a VRAM bank (display mode 2, some games do this with a bank that they capture
+		// into), so that bank is the screen. Capturing would give what the engine draws now, not what is shown.
+		const u16 *src = VRAM_x((REG_DISPCNT >> 18) & 3);
+		u16 *bmp = mainDst;
+		for (int i = 191; i >= 0; i--) {
+			for (int x = 0; x < 256; x++) {
+				*bmp++ = toRgb565(src[i * 256 + x]);
+			}
+		}
+	} else if (mode < 2) {
 		// Backup the VRAM bank in the half that the main screen doesn't use yet
 		u16 *vramBak = (mainDst == data) ? secondHalf : data;
 		tonccpy(vramBak, VRAM_x(vramBank), 0x18000);
