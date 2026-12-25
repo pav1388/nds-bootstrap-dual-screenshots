@@ -781,6 +781,25 @@ static void operaRamPatch(void) {
 	//*(u32*)0x0238C950 = 0xC3E0000;
 }
 
+// DSi WiFi for DS ARM7: Patch the ARM7
+// Apply patch table from the <crc16>.ini file
+bool dsiWifiPatched = false;
+static void dsiWifiPatch(const tNDSHeader* ndsHeader) {
+	if (ndsHeader->unitCode == 0 && dsiModeConfirmed) {
+		// Make sure you can read at 02600000 (8MB) if you reached here !!!
+		// SCFG must be set for 8MB at least
+		// MPU must keep the 8MB accessible (thanks to Lorenzooone for helping with that)
+		// nds-bootstrap already does both for Pokemon Platinum in DSi mode, but the following lines may cause a crash if behaves differently in other titles
+		const u32 (*dsiWifiPatchData)[2] = (const u32 (*)[2])DSIWIFI_PATCH_LOCATION;
+		for (int i = 0; dsiWifiPatchData[i][0] != 0; i++) {
+			*(u32*)dsiWifiPatchData[i][0] = dsiWifiPatchData[i][1];
+		}
+		if (dsiWifiPatchData[0][0] != 0) {
+			dsiWifiPatched = true;
+		}
+	}
+}
+
 extern void rsetA7Cache(void);
 
 u32 patchCardNdsArm7(
@@ -921,6 +940,8 @@ u32 patchCardNdsArm7(
 	//}
 
 	patchAutoPowerOff(ndsHeader);
+
+	dsiWifiPatch(ndsHeader);
 
 	dbg_printf("ERR_NONE\n\n");
 	return ERR_NONE;

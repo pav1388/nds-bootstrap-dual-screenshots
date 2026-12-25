@@ -420,6 +420,9 @@ static void load_conf(configuration* conf, const char* fn) {
 	if (dsiFeatures()) {
 		// DSi mode
 		conf->dsiMode = strtol(config_file.fetch("NDS-BOOTSTRAP", "DSI_MODE", "1").c_str(), NULL, 0);
+
+		// WPA/WPA2 Wi-Fi in DSi mode
+		conf->dsiWifi = strtol(config_file.fetch("NDS-BOOTSTRAP", "DSI_WIFI", "0").c_str(), NULL, 0);
 	}
 
 	// Donor SDK version
@@ -718,6 +721,57 @@ void getIgmStrings(configuration* conf, bool b4ds) {
 			}
 		} while(bytesRead == 32);
 	}
+}
+
+static void readWifiPatchData(const configuration* conf, u16 crc16)
+{
+	char dsiPatchIniFile[48];
+	sprintf(dsiPatchIniFile, "%s/_nds/nds-bootstrap/dsiWifi/%04X.ini", conf->bootstrapOnFlashcard ? "fat:" : "sd:", crc16);
+
+	FILE* file = fopen(dsiPatchIniFile, "r");
+	if (!file) {
+		return;
+	}
+
+	u32* patchData = (u32*)DSIWIFI_PATCH_LOCATION;
+	int count = 0;
+	char line[256];
+
+	while (fgets(line, sizeof(line), file))
+	{
+		// Strip #comments
+		char* comment = strchr(line, '#');
+		if (comment) {
+			*comment = '\0';
+		}
+
+		// Skip empty lines
+		char* p = line + strspn(line, " \t\r\n");
+		if (*p == '\0') {
+			continue;
+		}
+
+		char* end;
+		const u32 patch_address = strtoul(p, &end, 16);
+		if (p == end || *end != ',') {
+			count = 0;	// malformed data, abort it all
+			break;
+		}
+		p = end + 1;
+		const u32 patch_value = strtoul(p, &end, 16);
+		if (p == end || end[strspn(end, " \t\r\n")] != '\0') {
+			count = 0;	// malformed data, abort it all
+			break;
+		}
+
+		patchData[2 * count] = patch_address;
+		patchData[2 * count + 1] = patch_value;
+		count++;
+	}
+	fclose(file);
+
+	patchData[2 * count] = 0;
+	patchData[2 * count + 1] = 0;
 }
 
 int loadFromSD(configuration* conf, const char *bootstrapPath) {
@@ -1658,6 +1712,42 @@ int loadFromSD(configuration* conf, const char *bootstrapPath) {
 				?	(gsdd ? "nitro:/cardenginei_arm9_gsdd_dldi.lz77" : "nitro:/cardenginei_arm9_dldi.lz77")
 				:	(gsdd ? "nitro:/cardenginei_arm9_gsdd.lz77" : "nitro:/cardenginei_arm9.lz77")
 				, (u8*)CARDENGINEI_ARM9_BUFFERED_LOCATION);
+
+				// DSi WiFi for DS ARM7
+				if (conf->dsiMode) {
+					// Make sure you can write at 02600000 (8MB) if you reached here !!!
+					// SCFG must be set for 8MB at least
+					// MPU must keep the 8MB accessible (thanks to Lorenzooone for helping with that)
+					// nds-bootstrap already does both for Pokemon Platinum in DSi mode, but the following lines may cause a crash if behaves differently in other titles
+					memset((void*)DSIWIFI_HEADER_LOCATION, 0, DSIWIFI_HEADER_SIZE);
+					memset((void*)DSIWIFI_PATCH_LOCATION, 0, sizeof(u32)*2);
+					if (conf->dsiWifi) {
+						// Check ARM7 CRC16 to select a binary in /dsiwifi/
+						// CRC16-ing the whole ARM7 is slow, but I can't think of an alternative to unequivocally identify ARM7s
+						FILE* arm7File = fopen(conf->ndsPath, "rb");
+						if (arm7File) {
+							// Load ARM7 into 02600000 and calc CRC16
+							// I don't know how to calc the CRC16 without freading it
+							fseek(arm7File, ndsArm7BinOffset, SEEK_SET);
+							fread((void*)DSIWIFI_MAIN_LOCATION, 1, ndsArm7Size, arm7File);
+							fclose(arm7File);
+							// Try to load a DSi WiFi binary for it
+							char dsiWifiPath[48];
+							u16 crc16 = swiCRC16(0xFFFF, (void*)DSIWIFI_MAIN_LOCATION, ndsArm7Size);
+							sprintf(dsiWifiPath, "%s/_nds/nds-bootstrap/dsiWifi/%04X.bin", conf->bootstrapOnFlashcard ? "fat:" : "sd:", crc16);
+							rc = loadCardEngineBinary(dsiWifiPath, (u8*)DSIWIFI_MAIN_LOCATION);
+							if (rc == 0) {
+								// Read the DSi WiFi ini for the binary
+								// Stored at DSIWIFI_PATCH_LOCATION to be accessible by patch_arm7.c
+								readWifiPatchData(conf, crc16);
+							} else {
+#if 0
+								*(u32*)DSIWIFI_MAIN_LOCATION = crc16;
+#endif
+							}
+						}
+					}
+				}
 			}
 
 			bool found = (access(pageFilePath.c_str(), F_OK) == 0);
@@ -1994,6 +2084,17 @@ int loadFromSD(configuration* conf, const char *bootstrapPath) {
 			tonccpy((u8*)IMAGES_LOCATION+0x18000, lz77ImageBuffer, 0x200+((256*192)*2)+(256*40));
 		}
 		fclose(bootstrapImages);
+
+		// DSi WiFi screen, shown only if the patch was loaded
+		if (conf->dsiMode && conf->dsiWifi && unitCode == 0 && *(u32*)DSIWIFI_PATCH_LOCATION != 0) {
+			loadCardEngineBinary("nitro:/dsiwifi.lz77", (u8*)DSIWIFI_SCREEN_LOCATION);
+			if (colorTable) {
+				u16* palLocation = (u16*)DSIWIFI_SCREEN_LOCATION;
+				for (int i = 0; i < 256; i++) {
+					palLocation[i] = VRAM_E[palLocation[i] % 0x8000] | BIT(15);
+				}
+			}
+		}
 
 		if (displayEsrb) {
 			// Read ESRB rating and descriptor(s) for current title

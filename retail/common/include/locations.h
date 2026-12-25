@@ -32,6 +32,13 @@
 #define IPS_LOCATION       0x02337000
 #define IMAGES_LOCATION    0x02338000 // Also IPS location for B4DS mode
 
+// WPA-WPA2 for DSi mode
+#define DSIWIFI_HEADER_LOCATION                   0x02600000 // DSi Wi-Fi Status, to be compatible with ARM9 check subroutine already made
+#define DSIWIFI_HEADER_SIZE                       0x20
+#define DSIWIFI_MAIN_LOCATION                     (DSIWIFI_HEADER_LOCATION + DSIWIFI_HEADER_SIZE) // DSi Wi-Fi code itself
+#define DSIWIFI_PATCH_LOCATION                    0x0263F800 // <crc16>.ini patch table
+#define DSIWIFI_SCREEN_LOCATION                   0x02650000
+
 // In-game menu sizes
 #define INGAME_MENU_SIZE                          0x9C00
 #define INGAME_MENU_BUFFER_SIZE                   0xA000

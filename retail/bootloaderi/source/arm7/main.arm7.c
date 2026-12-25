@@ -2574,6 +2574,10 @@ int arm7_main(void) {
 	}
 
 	toncset16((u32*)IMAGES_LOCATION, 0, (256*192)*3);	// Clear nds-bootstrap images
+	extern bool dsiWifiPatched;
+	if (dsiWifiPatched && (softResetParams[0] == 0 || softResetParams[0] == 0xFFFFFFFF)) {
+		dsiWifiOutput();
+	}
 	clearScreen();
 
 	i2cReadRegister(0x4A, 0x10);	// Clear accidential POWER button press
