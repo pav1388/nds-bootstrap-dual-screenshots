@@ -32,6 +32,13 @@
 #define IPS_LOCATION       0x02337000
 #define IMAGES_LOCATION    0x02338000 // Also IPS location for B4DS mode
 
+// WPA-WPA2 for DSi mode
+#define DSIWIFI_HEADER_LOCATION                   0x02600000 // DSi Wi-Fi Status, to be compatible with ARM9 check subroutine already made
+#define DSIWIFI_HEADER_SIZE                       0x20
+#define DSIWIFI_MAIN_LOCATION                     (DSIWIFI_HEADER_LOCATION + DSIWIFI_HEADER_SIZE) // DSi Wi-Fi code itself
+#define DSIWIFI_PATCH_LOCATION                    0x0263F800 // <crc16>.ini patch table
+#define DSIWIFI_SCREEN_LOCATION                   0x02650000
+
 // In-game menu sizes
 #define INGAME_MENU_SIZE                          0x9C00
 #define INGAME_MENU_BUFFER_SIZE                   0xA000
@@ -177,22 +184,20 @@
 #define DSI_HEADER         0x027FE000
 #define DSI_HEADER_SDK5    0x02FFE000 // __DSiHeader
 
-#define ROM_LOCATION               0x0C3EC000
-#define ROM_LOCATION_ALT           0x0C400000
+#define ROM_LOCATION               0x0C400000
 #define ROM_LOCATION_DSIMODE       0x0C800000
 #define ROM_LOCATION_TWLSDK        0x0D000000
 
 #define CACHE_ADRESS_START                     ROM_LOCATION
-#define CACHE_ADRESS_START_ALT                 ROM_LOCATION_ALT
 #define CACHE_ADRESS_START_DSIMODE             ROM_LOCATION_DSIMODE
 #define retail_CACHE_ADRESS_START_SMALL        0x0CFDC000
 #define retail_CACHE_ADRESS_START_TWLSDK_SMALL 0x02F60000
 #define retail_CACHE_ADRESS_START_TWLSDK       0x02F00000
 #define retail_CACHE_ADRESS_START_TWLSDK_LARGE 0x02D00000
 
-#define retail_CACHE_ADRESS_SIZE              0xBE0000
+#define retail_CACHE_ADRESS_SIZE              0xBD0000
 #define retail_CACHE_ADRESS_SIZE_DSIMODE      0x7FF000
-#define retail_CACHE_ADRESS_SIZE_BROWSER      0x3E0000
+#define retail_CACHE_ADRESS_SIZE_BROWSER      0x3D0000
 
 #define CHEAT_ENGINE_TWLSDK_RESERVED_SIZE           0x4400
 #define retail_CACHE_ADRESS_SIZE_TWLSDK_SMALL       0x20000
@@ -205,7 +210,7 @@
 #define dev_CACHE_ADRESS_START_TWLSDK       0x0D000000
 #define dev_CACHE_ADRESS_START_TWLSDK_SMALL 0x0DFE0000
 
-#define dev_CACHE_ADRESS_SIZE                 0x1BE0000
+#define dev_CACHE_ADRESS_SIZE                 0x1BD0000
 #define dev_CACHE_ADRESS_SIZE_DSIMODE         0x17FF000
 #define dev_CACHE_ADRESS_SIZE_TWLSDK          0x1000000
 #define dev_CACHE_ADRESS_SIZE_TWLSDK_CHEAT    (dev_CACHE_ADRESS_SIZE_TWLSDK - CHEAT_ENGINE_TWLSDK_RESERVED_SIZE)

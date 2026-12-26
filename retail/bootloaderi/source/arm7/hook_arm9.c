@@ -352,8 +352,7 @@ int hookNdsRetailArm9(
 				}
 			}
 		} else {
-			extern bool hasVramWifiBinary;
-			const u32 start = (hasVramWifiBinary ? CACHE_ADRESS_START_ALT : CACHE_ADRESS_START);
+			const u32 start = CACHE_ADRESS_START;
 			u32 size = 0;
 			if (strncmp(romTid, "UBR", 3) == 0) {
 				runOverlayCheck = false;

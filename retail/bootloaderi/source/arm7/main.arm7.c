@@ -844,8 +844,7 @@ u32 getRomPartLocation(const tNDSHeader* ndsHeader, const bool isESdk2, const bo
 	if (ndsHeader->unitCode > 0 && dsiModeConfirmed) {
 		return ROM_LOCATION_TWLSDK;
 	}
-	extern bool hasVramWifiBinary;
-	return dsiModeConfirmed ? ROM_LOCATION_DSIMODE : (hasVramWifiBinary ? ROM_LOCATION_ALT : ROM_LOCATION);
+	return dsiModeConfirmed ? ROM_LOCATION_DSIMODE : ROM_LOCATION;
 }
 
 u32 getRomLocation(const tNDSHeader* ndsHeader, const bool isESdk2, const bool isSdk5, const bool dsiBios) {
@@ -866,8 +865,7 @@ bool romLocationAdjust(const tNDSHeader* ndsHeader, const bool laterSdk, const b
 		*romLocation += blockSize-0x20;
 	} else if (*romLocation == 0x0C7D8000 && laterSdk) {
 		if (ntrType) {
-			extern bool hasVramWifiBinary;
-			*romLocation += hasVramWifiBinary ? 0x10000 : 0x28000;
+			*romLocation += 0x28000;
 		} else {
 			*romLocation += 0x8000;
 		}
@@ -2576,6 +2574,10 @@ int arm7_main(void) {
 	}
 
 	toncset16((u32*)IMAGES_LOCATION, 0, (256*192)*3);	// Clear nds-bootstrap images
+	extern bool dsiWifiPatched;
+	if (dsiWifiPatched && (softResetParams[0] == 0 || softResetParams[0] == 0xFFFFFFFF)) {
+		dsiWifiOutput();
+	}
 	clearScreen();
 
 	i2cReadRegister(0x4A, 0x10);	// Clear accidential POWER button press
