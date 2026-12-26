@@ -1714,26 +1714,33 @@ int loadFromSD(configuration* conf, const char *bootstrapPath) {
 				, (u8*)CARDENGINEI_ARM9_BUFFERED_LOCATION);
 
 				// DSi WiFi for DS ARM7
-				if (conf->dsiMode) {
+				if (unitCode == 0 && conf->dsiMode == 2 && conf->dsiWifi) {
 					// Make sure you can write at 02600000 (8MB) if you reached here !!!
 					// SCFG must be set for 8MB at least
 					// MPU must keep the 8MB accessible (thanks to Lorenzooone for helping with that)
 					// nds-bootstrap already does both for Pokemon Platinum in DSi mode, but the following lines may cause a crash if behaves differently in other titles
-					memset((void*)DSIWIFI_HEADER_LOCATION, 0, DSIWIFI_HEADER_SIZE);
-					memset((void*)DSIWIFI_PATCH_LOCATION, 0, sizeof(u32)*2);
+					toncset((void*)DSIWIFI_HEADER_LOCATION, 0, DSIWIFI_HEADER_SIZE);
+					toncset((void*)DSIWIFI_PATCH_LOCATION, 0, sizeof(u32)*2);
 					if (conf->dsiWifi) {
 						// Check ARM7 CRC16 to select a binary in /dsiwifi/
 						// CRC16-ing the whole ARM7 is slow, but I can't think of an alternative to unequivocally identify ARM7s
 						FILE* arm7File = fopen(conf->ndsPath, "rb");
 						if (arm7File) {
-							// Load ARM7 into 02600000 and calc CRC16
-							// I don't know how to calc the CRC16 without freading it
-							fseek(arm7File, ndsArm7BinOffset, SEEK_SET);
-							fread((void*)DSIWIFI_MAIN_LOCATION, 1, ndsArm7Size, arm7File);
+							if (!donorLoaded) {
+								// Load ARM7 into 02600000 and calc CRC16
+								// I don't know how to calc the CRC16 without freading it
+								fseek(arm7File, ndsArm7BinOffset, SEEK_SET);
+								fread((void*)DSIWIFI_MAIN_LOCATION, 1, ndsArm7Size, arm7File);
+							}
 							fclose(arm7File);
 							// Try to load a DSi WiFi binary for it
 							char dsiWifiPath[48];
-							u16 crc16 = swiCRC16(0xFFFF, (void*)DSIWIFI_MAIN_LOCATION, ndsArm7Size);
+							u16 crc16 = 0;
+							if (donorLoaded) {
+								crc16 = swiCRC16(0xFFFF, (void*)DONOR_ROM_ARM7_LOCATION, *(u32*)DONOR_ROM_ARM7_SIZE_LOCATION);
+							} else {
+								crc16 = swiCRC16(0xFFFF, (void*)DSIWIFI_MAIN_LOCATION, ndsArm7Size);
+							}
 							sprintf(dsiWifiPath, "%s/_nds/nds-bootstrap/dsiWifi/%04X.bin", conf->bootstrapOnFlashcard ? "fat:" : "sd:", crc16);
 							rc = loadCardEngineBinary(dsiWifiPath, (u8*)DSIWIFI_MAIN_LOCATION);
 							if (rc == 0) {
