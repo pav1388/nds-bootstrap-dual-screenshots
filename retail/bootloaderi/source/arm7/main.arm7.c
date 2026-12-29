@@ -844,7 +844,7 @@ u32 getRomPartLocation(const tNDSHeader* ndsHeader, const bool isESdk2, const bo
 	if (ndsHeader->unitCode > 0 && dsiModeConfirmed) {
 		return ROM_LOCATION_TWLSDK;
 	}
-	return dsiModeConfirmed ? ROM_LOCATION_DSIMODE : ROM_LOCATION;
+	return dsiModeConfirmed ? ROM_LOCATION_DSIMODE : (pkmnGen5 ? ROM_LOCATION+0x20 : ROM_LOCATION);
 }
 
 u32 getRomLocation(const tNDSHeader* ndsHeader, const bool isESdk2, const bool isSdk5, const bool dsiBios) {
@@ -1850,6 +1850,18 @@ int arm7_main(void) {
 		toncset((char*)0x02700000, 0, 0x3000);
 	}
 
+	if (!dsiModeConfirmed) {
+		NTR_BIOS();
+	} else if (ndsHeader->unitCode == 0 && memcmp(romTid, "HND", 3) == 0) {
+		// DS Download Play in forced DSi mode:
+		// dlplay boots the downloaded child natively (its reset isn't hooked),
+		// so the child inherits the BIOS. NTR SDK children need the NTR BIOS, and
+		// BlocksDS/libnds children take their DSi path when SCFG_A9ROM&3 == 1,
+		// then load arm9i/arm7i from a TWL header Download Play never provides.
+		// Switch to NTR BIOS, but keep SCFG unlocked, 133MHz, NDMA and 16MB RAM.
+		REG_SCFG_ROM = (REG_SCFG_ROM & 0x03) | 0x700;
+	}
+
 	//if (gameOnFlashcard || !isDSiWare || !dsiWramAccess) {
 		ensureBinaryDecompressed(&dsiHeaderTemp.ndshdr, moduleParams, ltdModuleParams, true);
 	//}
@@ -2258,18 +2270,6 @@ int arm7_main(void) {
 				DSiTouchscreenMode();
 				*(vu16*)0x4000500 = 0x807F;
 			}
-		}
-
-		if (!dsiModeConfirmed) {
-			NTR_BIOS();
-		} else if (ndsHeader->unitCode == 0 && memcmp(romTid, "HND", 3) == 0) {
-			// DS Download Play in forced DSi mode:
-			// dlplay boots the downloaded child natively (its reset isn't hooked),
-			// so the child inherits the BIOS. NTR SDK children need the NTR BIOS, and
-			// BlocksDS/libnds children take their DSi path when SCFG_A9ROM&3 == 1,
-			// then load arm9i/arm7i from a TWL header Download Play never provides.
-			// Switch to NTR BIOS, but keep SCFG unlocked, 133MHz, NDMA and 16MB RAM.
-			REG_SCFG_ROM = (REG_SCFG_ROM & 0x03) | 0x700;
 		}
 
 		// dbg_printf("Trying to patch the card...\n");
